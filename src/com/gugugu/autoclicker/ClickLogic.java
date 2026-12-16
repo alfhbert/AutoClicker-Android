@@ -1,0 +1,136 @@
+package com.gugugu.autoclicker;
+
+/**
+ * 纯逻辑层：不依赖任何 Android API，便于在编译机上直接做单元自测。
+ */
+public final class ClickLogic {
+
+    public static final int INTERVAL_MIN = 5;
+    public static final int INTERVAL_MAX = 10000;
+    public static final int INTERVAL_DEFAULT = 200;
+
+    /** 点击次数上限可选的刻度，0 表示不限次数。 */
+    static final int[] LIMIT_STEPS = {0, 10, 30, 50, 100, 300, 500, 1000, 3000, 5000, 10000, 30000};
+
+    private ClickLogic() {
+    }
+
+    public static int clampInterval(int v) {
+        if (v < INTERVAL_MIN) {
+            return INTERVAL_MIN;
+        }
+        if (v > INTERVAL_MAX) {
+            return INTERVAL_MAX;
+        }
+        return v;
+    }
+
+    /** 按当前档位增减间隔：5 ms 起步细调，大值粗调。 */
+    public static int stepInterval(int current, int dir) {
+        int v = clampInterval(current);
+        int step;
+        if (v < 50) {
+            step = 5;
+        } else if (v < 100) {
+            step = 10;
+        } else if (v < 500) {
+            step = 50;
+        } else if (v < 2000) {
+            step = 100;
+        } else {
+            step = 500;
+        }
+        int next = dir >= 0 ? v + step : v - step;
+        return clampInterval(next);
+    }
+
+    /**
+     * 单次按下时长：必须明显小于间隔，否则两次手势会重叠。
+     * 间隔越短按下越干脆，5 ms 档只用 1 ms；长间隔保持 36 ms 以保证应用能识别。
+     */
+    public static long tapDurationMs(int intervalMs) {
+        int v = clampInterval(intervalMs);
+        if (v <= 10) {
+            return 1;
+        }
+        if (v <= 40) {
+            long d = v / 5L;
+            return d < 2 ? 2 : d;
+        }
+        long d = v / 4L;
+        if (d < 4) {
+            d = 4;
+        }
+        return Math.min(20, d);
+    }
+
+    /**
+     * 下一次点击相对于本次点击起点的目标时刻偏移；若设备已经落后，
+     * 直接跳到「现在 + 间隔」，避免补发积压的点击形成突发连击。
+     */
+    public static long nextDelay(long now, long targetTick, int intervalMs) {
+        long step = Math.max(INTERVAL_MIN, intervalMs);
+        long tick = targetTick + step;
+        if (tick < now) {
+            tick = now + step;
+        }
+        return Math.max(0, tick - now);
+    }
+
+    public static String formatInterval(int ms) {
+        if (ms < 1000) {
+            return ms + " ms";
+        }
+        if (ms % 1000 == 0) {
+            return (ms / 1000) + " s";
+        }
+        String s = String.format(java.util.Locale.US, "%.1f", ms / 1000.0);
+        if (s.endsWith(".0")) {
+            s = s.substring(0, s.length() - 2);
+        }
+        return s + " s";
+    }
+
+    public static String formatLimit(int limit) {
+        return limit <= 0 ? "不限" : String.valueOf(limit);
+    }
+
+    public static int nextLimit(int current, int dir) {
+        int idx = indexOfExact(current);
+        if (idx < 0) {
+            // 非刻度值（例如旧版本遗留）：先归位到最近的刻度，不额外跳档
+            return LIMIT_STEPS[firstAtLeast(current)];
+        }
+        int n = dir >= 0 ? idx + 1 : idx - 1;
+        if (n < 0) {
+            n = 0;
+        }
+        if (n >= LIMIT_STEPS.length) {
+            n = LIMIT_STEPS.length - 1;
+        }
+        return LIMIT_STEPS[n];
+    }
+
+    private static int indexOfExact(int cur) {
+        for (int i = 0; i < LIMIT_STEPS.length; i++) {
+            if (LIMIT_STEPS[i] == cur) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int firstAtLeast(int cur) {
+        for (int i = 0; i < LIMIT_STEPS.length; i++) {
+            if (LIMIT_STEPS[i] >= cur) {
+                return i;
+            }
+        }
+        return LIMIT_STEPS.length - 1;
+    }
+
+    /** 达到设定上限就应停止；limit<=0 表示不限。 */
+    public static boolean shouldStop(int done, int limit) {
+        return limit > 0 && done >= limit;
+    }
+}

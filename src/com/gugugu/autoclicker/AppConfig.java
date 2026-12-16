@@ -1,0 +1,143 @@
+package com.gugugu.autoclicker;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+/** 配置持久化。 */
+public final class AppConfig {
+
+    private static final String FILE = "autoclicker";
+    private static final String K_INTERVAL = "interval";
+    private static final String K_LIMIT = "limit";
+    private static final String K_CROSS_X = "cross_x";
+    private static final String K_CROSS_Y = "cross_y";
+    private static final String K_DEVICE_FLOOR = "device_floor";
+    private static final String K_STABLE_MODE = "stable_mode";
+    private static final String K_TESTED_FLOOR = "tested_floor";
+    private static final String K_TESTED_DETAIL = "tested_detail";
+    private static final String K_TESTED_AT = "tested_at";
+    private static final String K_AUTO_RAISE = "auto_raise_stable";
+    private static final String K_DROP_AUTO_STOP = "drop_auto_stop";
+
+    private AppConfig() {
+    }
+
+    /** 供界面注册变更监听使用。 */
+    public static SharedPreferences prefs(Context c) {
+        return sp(c);
+    }
+
+    private static SharedPreferences sp(Context c) {
+        return c.getSharedPreferences(FILE, Context.MODE_PRIVATE);
+    }
+
+    public static int getInterval(Context c) {
+        return ClickLogic.clampInterval(sp(c).getInt(K_INTERVAL, ClickLogic.INTERVAL_DEFAULT));
+    }
+
+    public static void setInterval(Context c, int v) {
+        sp(c).edit().putInt(K_INTERVAL, ClickLogic.clampInterval(v)).apply();
+    }
+
+    public static int getLimit(Context c) {
+        return Math.max(0, sp(c).getInt(K_LIMIT, 0));
+    }
+
+    public static void setLimit(Context c, int v) {
+        sp(c).edit().putInt(K_LIMIT, Math.max(0, v)).apply();
+    }
+
+    /** 准星中心点坐标，-1 表示尚未保存过。 */
+    public static float getCrossX(Context c) {
+        return sp(c).getFloat(K_CROSS_X, -1f);
+    }
+
+    public static float getCrossY(Context c) {
+        return sp(c).getFloat(K_CROSS_Y, -1f);
+    }
+
+    public static void setCross(Context c, float x, float y) {
+        sp(c).edit().putFloat(K_CROSS_X, x).putFloat(K_CROSS_Y, y).apply();
+    }
+
+    /** 当前运行下限（ms），测试或运行时都会更新这一项——唯一数据源。 */
+    public static int getDeviceFloor(Context c) {
+        int v = sp(c).getInt(K_DEVICE_FLOOR, ClickLogic.INTERVAL_MIN);
+        if (v < ClickLogic.INTERVAL_MIN) {
+            v = ClickLogic.INTERVAL_MIN;
+        }
+        if (v > PacingEngine.MAX_FLOOR) {
+            v = PacingEngine.MAX_FLOOR;
+        }
+        return v;
+    }
+
+    public static boolean hasDeviceFloor(Context c) {
+        return sp(c).contains(K_DEVICE_FLOOR);
+    }
+
+    public static void setDeviceFloor(Context c, int v) {
+        sp(c).edit().putInt(K_DEVICE_FLOOR, v).apply();
+    }
+
+    /** 上次手动测试得到的值（与运行下限分开保存，方便对照）。 */
+    public static boolean hasTestedFloor(Context c) {
+        return sp(c).contains(K_TESTED_FLOOR);
+    }
+
+    public static int getTestedFloor(Context c) {
+        return sp(c).getInt(K_TESTED_FLOOR, ClickLogic.INTERVAL_MIN);
+    }
+
+    public static String getTestedDetail(Context c) {
+        return sp(c).getString(K_TESTED_DETAIL, "");
+    }
+
+    public static long getTestedAt(Context c) {
+        return sp(c).getLong(K_TESTED_AT, 0L);
+    }
+
+    public static void setTestResult(Context c, int floor, String detail, long at) {
+        sp(c).edit()
+                .putInt(K_TESTED_FLOOR, floor)
+                .putString(K_TESTED_DETAIL, detail)
+                .putLong(K_TESTED_AT, at)
+                .apply();
+    }
+
+    public static void clearTestResult(Context c) {
+        sp(c).edit()
+                .remove(K_TESTED_FLOOR)
+                .remove(K_TESTED_DETAIL)
+                .remove(K_TESTED_AT)
+                .apply();
+    }
+
+    /** 稳定运行模式开关，默认关闭。 */
+    public static boolean getStableMode(Context c) {
+        return sp(c).getBoolean(K_STABLE_MODE, false);
+    }
+
+    public static void setStableMode(Context c, boolean on) {
+        sp(c).edit().putBoolean(K_STABLE_MODE, on).apply();
+    }
+
+    /** 稳定模式下过载是否自动上调下限，默认关闭（真锁死）。 */
+    public static boolean getAutoRaiseInStable(Context c) {
+        return sp(c).getBoolean(K_AUTO_RAISE, false);
+    }
+
+    public static void setAutoRaiseInStable(Context c, boolean on) {
+        sp(c).edit().putBoolean(K_AUTO_RAISE, on).apply();
+    }
+
+    /** 稳定模式下频繁掉拍是否自动停止，默认开启。 */
+    public static boolean getDropAutoStop(Context c) {
+        return sp(c).getBoolean(K_DROP_AUTO_STOP, true);
+    }
+
+    public static void setDropAutoStop(Context c, boolean on) {
+        sp(c).edit().putBoolean(K_DROP_AUTO_STOP, on).apply();
+    }
+
+}

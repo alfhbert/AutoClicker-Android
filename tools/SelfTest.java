@@ -1,0 +1,546 @@
+package com.gugugu.autoclicker;
+
+/** 纯逻辑自测，编译机上直接跑：java -cp build/classes:build/test com.gugugu.autoclicker.SelfTest */
+public class SelfTest {
+
+    private static int passed;
+    private static int failed;
+
+    private static final class SimResult {
+        int tailPeriod;
+        int tailPeriodKinds;
+        int floor;
+        int maxFloorSeen;
+        long firstProbeAt = -1;
+    }
+
+    /**
+     * 简化事件仿真：模拟节拍引擎 + 固定/抖动回调耗时下的点击节拍与探底过程。
+     * rttBase 为最小往返耗时，rttJitter 为循环抖动幅度（0 表示固定）。
+     */
+    private static SimResult simulate(int target, int floor0, int rttBase, int rttJitter, int clicks) {
+        PacingEngine e = new PacingEngine(target, floor0);
+        e.startRun(0);
+        long t = 0;
+        boolean inFlight = false;
+        long start = 0;
+        long deadline = 0;
+        int done = 0;
+        int idx = 0;
+        int maxFloorSeen = e.floor();
+        SimResult r = new SimResult();
+        long[] starts = new long[clicks];
+        java.util.List<Long> periods = new java.util.ArrayList<>();
+        while (done < clicks) {
+            if (!inFlight) {
+                if (done == 0) {
+                    t += e.effectiveInterval();
+                }
+                if (e.maybeProbe(t) && r.firstProbeAt < 0) {
+                    r.firstProbeAt = t;
+                }
+                if (e.floor() > maxFloorSeen) {
+                    maxFloorSeen = e.floor();
+                }
+                start = t;
+                int eff = e.beginGesture(t);
+                e.setLastTapMs((int) Math.min(ClickLogic.tapDurationMs(eff), Math.max(1, eff - 1)));
+                deadline = t + eff;
+                starts[idx++] = t;
+                if (done > 0) {
+                    periods.add(t - starts[idx - 2]);
+                }
+                done++;
+                inFlight = true;
+            } else {
+                long rtt = rttBase + (rttJitter > 0 ? (done % rttJitter) : 0);
+                long cb = start + rtt;
+                if (cb <= deadline) {
+                    e.endGesture(cb);
+                    if (e.maybeProbe(cb) && r.firstProbeAt < 0) {
+                        r.firstProbeAt = cb;
+                    }
+                    if (e.floor() > maxFloorSeen) {
+                        maxFloorSeen = e.floor();
+                    }
+                    inFlight = false;
+                    t = deadline;
+                } else {
+                    t = deadline;
+                    e.markOverrun();
+                    e.endGesture(cb);
+                    if (e.maybeProbe(cb) && r.firstProbeAt < 0) {
+                        r.firstProbeAt = cb;
+                    }
+                    if (e.floor() > maxFloorSeen) {
+                        maxFloorSeen = e.floor();
+                    }
+                    inFlight = false;
+                    t = cb;
+                }
+            }
+        }
+        r.floor = e.floor();
+        r.maxFloorSeen = maxFloorSeen;
+        int n = periods.size();
+        java.util.HashSet<Long> kinds = new java.util.HashSet<>();
+        for (int i = Math.max(0, n - 50); i < n; i++) {
+            kinds.add(periods.get(i));
+        }
+        r.tailPeriodKinds = kinds.size();
+        r.tailPeriod = n > 0 ? periods.get(n - 1).intValue() : -1;
+        return r;
+    }
+
+    private static void eq(String name, Object expected, Object actual) {
+        boolean ok = expected == null ? actual == null : expected.equals(actual);
+        if (ok) {
+            passed++;
+        } else {
+            failed++;
+            System.out.println("FAIL " + name + " 期望=" + expected + " 实际=" + actual);
+        }
+    }
+
+    public static void main(String[] args) {
+        // 间隔上下限：最小 5 ms
+        eq("下限常量", 5, ClickLogic.INTERVAL_MIN);
+        eq("clamp低", 5, ClickLogic.clampInterval(0));
+        eq("clamp低-1", 5, ClickLogic.clampInterval(-100));
+        eq("clamp高", 10000, ClickLogic.clampInterval(99999));
+        eq("clamp内", 300, ClickLogic.clampInterval(300));
+
+        // 步进：5 ms 起步
+        eq("步进5→10", 10, ClickLogic.stepInterval(5, 1));
+        eq("步进10→5", 5, ClickLogic.stepInterval(10, -1));
+        eq("步进小值", 60, ClickLogic.stepInterval(50, 1));
+        eq("步进50→40", 40, ClickLogic.stepInterval(50, -1));
+        eq("步进中值", 250, ClickLogic.stepInterval(200, 1));
+        eq("步进大值", 2500, ClickLogic.stepInterval(3000, -1));
+        eq("下限不再降", 5, ClickLogic.stepInterval(5, -1));
+        eq("上限不再升", 10000, ClickLogic.stepInterval(10000, 1));
+
+        // 按下时长必须小于间隔
+        eq("时长5ms", 1L, ClickLogic.tapDurationMs(5));
+        eq("时长10ms", 1L, ClickLogic.tapDurationMs(10));
+        eq("时长20ms", 4L, ClickLogic.tapDurationMs(20));
+        eq("时长50ms", 12L, ClickLogic.tapDurationMs(50));
+        eq("时长200ms", 20L, ClickLogic.tapDurationMs(200));
+        for (int iv = 5; iv <= 10000; iv = (iv < 60 ? iv + 1 : iv * 2)) {
+            long tap = ClickLogic.tapDurationMs(iv);
+            if (tap < 1 || tap >= iv) {
+                failed++;
+                System.out.println("FAIL 时长越界 interval=" + iv + " tap=" + tap);
+            } else {
+                passed++;
+            }
+        }
+
+        // 格式化
+        eq("格式5ms", "5 ms", ClickLogic.formatInterval(5));
+        eq("格式ms", "200 ms", ClickLogic.formatInterval(200));
+        eq("格式整秒", "1 s", ClickLogic.formatInterval(1000));
+        eq("格式半秒", "1.5 s", ClickLogic.formatInterval(1500));
+
+        // 次数上限刻度
+        eq("上限起步", 10, ClickLogic.nextLimit(0, 1));
+        eq("上限保持0", 0, ClickLogic.nextLimit(0, -1));
+        eq("上限递增", 300, ClickLogic.nextLimit(100, 1));
+        eq("上限封顶", 30000, ClickLogic.nextLimit(30000, 1));
+        eq("上限非法值", 300, ClickLogic.nextLimit(150, 1));
+
+        // 停止判定
+        eq("到点停", true, ClickLogic.shouldStop(10, 10));
+        eq("未到不停", false, ClickLogic.shouldStop(9, 10));
+        eq("不限不停", false, ClickLogic.shouldStop(999999, 0));
+        eq("超点也停", true, ClickLogic.shouldStop(11, 10));
+
+        // ---- 自节拍引擎：升降边界 ----
+        eq("引擎初始下限", 5, new PacingEngine(5, 5).floor());
+        eq("下限封顶200", 200, new PacingEngine(5, 9999).floor());
+        eq("下限不低于5", 5, new PacingEngine(5, -3).floor());
+        eq("硬上限常量", 200, PacingEngine.MAX_FLOOR);
+
+        PacingEngine pe = new PacingEngine(5, 5);
+        eq("未过载不改下限", false, pe.endGesture(0));
+        // 单拍过载不再直接抬：1.5 秒内累计 3 次才算"真的撑不住"
+        pe.beginGesture(100);
+        pe.setLastTapMs(1);
+        pe.markOverrun();
+        eq("单拍过载不抬下限", false, pe.endGesture(112));
+        eq("单拍过载下限不变", 5, pe.floor());
+        eq("单拍过载算掉拍", 1, pe.dropCount());
+        eq("过载样本已记录", 1, pe.overloadCount(112, PacingEngine.OVERLOAD_WINDOW_MS));
+        eq("往返记录", 12L, pe.lastRtt());
+        eq("开销记录", 11L, pe.lastOverhead());
+
+        // 连续 3 拍确认后抬升，且抬幅受限（回调迟一次最多 +25%）
+        pe.beginGesture(200);
+        pe.setLastTapMs(1);
+        pe.markOverrun();
+        eq("第二次过载仍不抬", false, pe.endGesture(213));
+        pe.beginGesture(300);
+        pe.setLastTapMs(1);
+        pe.markOverrun();
+        eq("第三次过载确认抬升", true, pe.endGesture(311));
+        eq("抬到中位数候选并受25%限制", 6, pe.floor());
+        eq("确认后清空过载样本", 0, pe.overloadCount(311, PacingEngine.OVERLOAD_WINDOW_MS));
+
+        // 被标过载但开销并未超限：只计掉拍，不改下限
+        PacingEngine tiny = new PacingEngine(5, 14);
+        tiny.startRun(0);
+        tiny.beginGesture(0);
+        tiny.setLastTapMs(1);
+        tiny.markOverrun();
+        eq("开销未超时过载不改下限", false, tiny.endGesture(10));
+        eq("下限保持14", 14, tiny.floor());
+        eq("过载仍计掉拍", 1, tiny.dropCount());
+
+        // 抬升量 = tap + overhead + 余量，而不是整个 rtt（连续确认后）
+        PacingEngine calc = new PacingEngine(5, 14);
+        calc.startRun(0);
+        for (int i = 0; i < 3; i++) {
+            calc.beginGesture(200 + i * 30L);
+            calc.setLastTapMs(4);
+            calc.markOverrun();
+            calc.endGesture(220 + i * 30L);
+        }
+        eq("连续过载后受限抬到17", 17, calc.floor());
+        eq("candidateFor(16)=21", 21, PacingEngine.candidateFor(16));
+        eq("实际间隔取大", 17, calc.effectiveInterval());
+        calc.setTarget(200);
+        eq("目标高于下限不钳制", false, calc.isClamped());
+        eq("目标高于下限用目标", 200, calc.effectiveInterval());
+
+        // 发拍迟（主线程卡）与回调迟要区别对待：发拍迟一次就抬，且不设 25% 限幅
+        PacingEngine lateEng = new PacingEngine(5, 10);
+        lateEng.startRun(0);
+        lateEng.beginGesture(0);
+        lateEng.setLastTapMs(1);
+        lateEng.markOverrun();
+        lateEng.endGesture(14);
+        eq("回调迟无确认不抬", 10, lateEng.floor());
+        lateEng.noteFireLag(40);
+        eq("发拍迟判定", true, lateEng.isFiringLate());
+        lateEng.beginGesture(100);
+        lateEng.setLastTapMs(1);
+        lateEng.markOverrun();
+        eq("发拍迟单次即抬", true, lateEng.endGesture(113));
+        eq("发拍迟按最大开销抬", PacingEngine.candidateFor(40), lateEng.floor());
+        lateEng.noteFireLag(0);
+
+        // 掉拍窗口统计
+        PacingEngine dw = new PacingEngine(5, 20);
+        dw.startRun(0);
+        for (int i = 0; i < 3; i++) {
+            dw.beginGesture(i * 1000L);
+            dw.setLastTapMs(1);
+            dw.markOverrun();
+            dw.endGesture(i * 1000L + 5);
+        }
+        eq("窗口内3次掉拍", 3, dw.recentDrops(2005, 5_000));
+        eq("窗口外不计", 0, dw.recentDrops(20_000, 5_000));
+        eq("掉拍总数", 3, dw.dropCount());
+
+        // ---- 自节拍引擎：自适应探底窗口 ----
+        PacingEngine probe = new PacingEngine(5, 13);
+        probe.startRun(0);
+        eq("样本不足取默认窗口", 8_000L, probe.probeWindowMs());
+        eq("启动瞬间不探底", false, probe.maybeProbe(100));
+        eq("未到窗口不探底", false, probe.maybeProbe(7_999));
+        eq("窗口到点立即探底", true, probe.maybeProbe(8_000));
+        eq("下探1ms", 12, probe.floor());
+        eq("标记探底中", true, probe.isProbing());
+        eq("确认窗口为半窗", 4_000L, probe.confirmWindowMs());
+        eq("确认期内不动作", false, probe.maybeProbe(11_000));
+        eq("确认成功先休息不发新探", false, probe.maybeProbe(12_000));
+        eq("确认成功后下限保持12", 12, probe.floor());
+        eq("确认后增长1", 1, probe.stableGrowth());
+        eq("确认后等待翻倍到16秒", 16_000L, probe.nextProbeWaitMs());
+        eq("翻倍期内不探底", false, probe.maybeProbe(27_999));
+        eq("翻倍期满继续下探", true, probe.maybeProbe(28_000));
+        eq("再降到11", 11, probe.floor());
+        probe.beginGesture(28_000);
+        probe.markOverrun();
+        eq("探底失败回滚", true, probe.endGesture(28_013));
+        eq("小步失败回到原值", 12, probe.floor());
+        eq("退出探底", false, probe.isProbing());
+        eq("失败后有退避", true, probe.nextProbeWaitMs() >= 6_000L);
+        eq("退避期内不探底", false, probe.maybeProbe(28_013 + 7_999));
+
+        // 稳定设备：周期几乎不动 → 窗口 2.5s、步长 2
+        PacingEngine stable = new PacingEngine(5, 20);
+        stable.startRun(0);
+        for (int i = 1; i <= 6; i++) {
+            stable.beginGesture(i * 20L - 20);
+            stable.endGesture(i * 20L);
+        }
+        eq("稳定设备变异系数为0", 0.0, stable.variability());
+        eq("稳定设备窗口最短", PacingEngine.WINDOW_MIN_MS, stable.probeWindowMs());
+        eq("稳定设备一次降2ms", 2, stable.probeStepMs());
+        eq("稳定设备确认窗1.25s", 1_250L, stable.confirmWindowMs());
+        // 4 拍固定 16/18 交替 → 中等抖动，窗口拉长、步长回到 1
+        PacingEngine shaky = new PacingEngine(5, 20);
+        shaky.startRun(0);
+        long t2 = 0;
+        for (int i = 0; i < 6; i++) {
+            long step = (i % 2 == 0) ? 16 : 18;
+            shaky.beginGesture(t2);
+            t2 += step;
+            shaky.endGesture(t2);
+        }
+        eq("抖动设备窗口4秒", 4_000L, shaky.probeWindowMs());
+        eq("抖动设备步长1", 1, shaky.probeStepMs());
+        double scv = shaky.variability();
+        eq("抖动设备变异系数约5.7%", true, scv > 0.05 && scv < 0.06);
+        // 自适应节奏：很稳的设备几秒就开始探底，抖动的设备不会急着试
+        SimResult calm = simulate(5, 5, 8, 0, 2000);
+        eq("稳定设备3秒内开始探底", true, calm.firstProbeAt > 0 && calm.firstProbeAt <= 2_600);
+        SimResult shakySim = simulate(5, 5, 16, 3, 2000);
+        eq("抖动设备先观察再探底", true, shakySim.firstProbeAt >= 4_000);
+
+        // ---- 稳定运行模式：锁定下限，完全不探底 ----
+        PacingEngine sm = new PacingEngine(5, 16);
+        sm.startRun(0);
+        long t3 = 0;
+        for (int i = 0; i < 5; i++) {
+            sm.beginGesture(t3);
+            t3 += 16;
+            sm.endGesture(t3);
+        }
+        sm.setStableMode(true);
+        eq("稳定模式标记", true, sm.isStableMode());
+        eq("稳定模式锁定间隔", 16, sm.effectiveInterval());
+        eq("稳定模式不探底", false, sm.maybeProbe(t3 + 2_500));
+        eq("稳定模式很久也不探底", false, sm.maybeProbe(t3 + 10_000_000));
+        eq("稳定模式下限不变", 16, sm.floor());
+        eq("稳定模式不进探底态", false, sm.isProbing());
+        sm.beginGesture(t3 + 20_000);
+        sm.setLastTapMs(2);
+        sm.markOverrun();
+        sm.endGesture(t3 + 20_040);
+        eq("稳定模式过载不改下限", 16, sm.floor());
+        eq("稳定模式过载计掉拍", 1, sm.dropCount());
+        eq("稳定模式过载后仍锁定16", 16, sm.effectiveInterval());
+        eq("稳定模式过载后不探底", false, sm.maybeProbe(t3 + 20_050));
+
+        sm.setAutoRaiseInStable(true);
+        eq("自动上调开关打开", true, sm.isAutoRaiseInStable());
+        boolean raised = false;
+        for (int i = 0; i < 3; i++) {
+            sm.beginGesture(t3 + 30_000 + i * 40L);
+            sm.setLastTapMs(2);
+            sm.markOverrun();
+            raised |= sm.endGesture(t3 + 30_040 + i * 40L);
+        }
+        eq("开自动上调后连续过载上调", true, raised);
+        eq("上调同样受25%限幅", 20, sm.floor());
+        sm.setAutoRaiseInStable(false);
+        sm.setStableMode(false);
+        eq("关闭稳定模式", false, sm.isStableMode());
+
+        // 探底途中切稳定：先回滚未确认的探底值
+        PacingEngine rb = new PacingEngine(5, 20);
+        rb.startRun(0);
+        eq("回滚测试：进入探底", true, rb.maybeProbe(8_000));
+        eq("回滚测试：探底中下移到19", 19, rb.floor());
+        eq("回滚测试：处于探底态", true, rb.isProbing());
+        rb.setStableMode(true);
+        eq("探底途中切稳定回滚到20", 20, rb.floor());
+        eq("回滚后不再探底", false, rb.isProbing());
+        eq("回滚后锁定20", 20, rb.effectiveInterval());
+
+        // ---- 自适应模式：探底间隔随成功次数逐次翻倍 ----
+        PacingEngine g = new PacingEngine(5, 16);
+        g.startRun(0);
+        long tg = 0;
+        for (int i = 0; i < 5; i++) {
+            g.beginGesture(tg);
+            tg += 16;
+            g.endGesture(tg);
+        }
+        eq("稳定设备窗口2.5s", 2_500L, g.probeWindowMs());
+        eq("初始等待2.5s", 2_500L, g.nextProbeWaitMs());
+        eq("未到窗口不探底", false, g.maybeProbe(2_499));
+        eq("窗口到点首次探底", true, g.maybeProbe(2_500));
+        eq("稳定设备首次探底降2", 14, g.floor());
+        eq("进入探底态", true, g.isProbing());
+        eq("确认窗口内不动作", false, g.maybeProbe(3_749));
+        eq("确认成功返回不探", false, g.maybeProbe(3_750));
+        eq("确认后增长1", 1, g.stableGrowth());
+        eq("确认后等待翻倍5s", 5_000L, g.nextProbeWaitMs());
+        eq("翻倍期内不探底", false, g.maybeProbe(8_749));
+        eq("翻倍期满再探底", true, g.maybeProbe(8_750));
+        eq("第二次探底继续下探", 11, g.floor());
+        eq("第二次确认成功", false, g.maybeProbe(10_000));
+        eq("增长计数2", 2, g.stableGrowth());
+        eq("等待翻倍到10s", 10_000L, g.nextProbeWaitMs());
+
+        // 封顶：连续成功多次后等待不超过 STABLE_MAX_WAIT_MS
+        PacingEngine cap = new PacingEngine(5, 60);
+        cap.startRun(0);
+        long tc = 0;
+        for (int i = 0; i < 5; i++) {
+            cap.beginGesture(tc);
+            tc += 60;
+            cap.endGesture(tc);
+        }
+        long nowC = tc;
+        for (int i = 0; i < 40; i++) {
+            cap.maybeProbe(nowC + 600_000);
+            nowC += 600_000;
+            cap.maybeProbe(nowC + 60_000);
+            nowC += 60_000;
+        }
+        eq("增长计数封顶12", 12, cap.stableGrowth());
+        eq("等待到达封顶10分钟", PacingEngine.STABLE_MAX_WAIT_MS, cap.nextProbeWaitMs());
+        eq("持续成功会一直往下探", true, cap.floor() < 60 && cap.floor() >= 5);
+
+        // ---- 抬升候选值（运行时唯一口径） ----
+        eq("candidateFor(8)=10", 10, PacingEngine.candidateFor(8));
+
+        // 测试结束报告的是"已确认下限"：正处在探底确认窗口内时回退到探测前的值
+        PacingEngine cf = new PacingEngine(5, 20);
+        cf.startRun(0);
+        for (int i = 1; i <= 6; i++) {
+            cf.beginGesture(i * 20L - 20);
+            cf.endGesture(i * 20L);
+        }
+        eq("稳定设备开始探底", true, cf.maybeProbe(3_000));
+        eq("探底中当前下限已降", true, cf.floor() < 20);
+        eq("探底确认中报告探测前的值", 20, cf.confirmedFloor());
+        cf.maybeProbe(3_000 + cf.confirmWindowMs());
+        eq("确认后报告新下限", cf.floor(), cf.confirmedFloor());
+
+        // 候选周期自洽
+        eq("overhead0取5", 5, PacingEngine.candidateFor(0));
+        eq("overhead5取7", 7, PacingEngine.candidateFor(5));
+        eq("overhead12取16", 16, PacingEngine.candidateFor(12));
+        eq("overhead20取26", 26, PacingEngine.candidateFor(20));
+        eq("overhead40取54", 54, PacingEngine.candidateFor(40));
+        for (long oh = 0; oh <= 60; oh += 3) {
+            int c = PacingEngine.candidateFor(oh);
+            eq("候选自洽 oh=" + oh, true,
+                    PacingEngine.tapFor(c) + oh + PacingEngine.MARGIN_MS <= c);
+        }
+
+        // ---- 仿真：慢设备（往返 12ms）目标 5ms ----
+        // 自动收敛到 12ms 并保持，30 秒后向下探底会碰到 11ms 失败并恢复 12ms，下限不越界
+        SimResult slow = simulate(5, 5, 12, 0, 8000);
+        eq("慢设备探底收敛下限", 12, slow.floor);
+        eq("慢设备周期恒定", 1, slow.tailPeriodKinds);
+        eq("慢设备尾部周期", 12, slow.tailPeriod);
+        eq("慢设备上限未越界", true, slow.maxFloorSeen <= PacingEngine.MAX_FLOOR);
+
+        // ---- 仿真：快设备（往返 3ms）目标 5ms ----
+        SimResult fast = simulate(5, 5, 3, 0, 300);
+        eq("快设备保持5ms", 5, fast.tailPeriod);
+        eq("快设备不钳制", 5, fast.floor);
+        eq("快设备周期恒定", 1, fast.tailPeriodKinds);
+
+        // ---- 仿真：抖动设备（往返 16~18ms）目标 5ms，长时间跑 ----
+        SimResult jitter = simulate(5, 5, 16, 3, 4000);
+        eq("抖动设备探底收敛", 18, jitter.floor);
+        eq("抖动设备周期恒定", 1, jitter.tailPeriodKinds);
+        eq("抖动设备尾部周期", 18, jitter.tailPeriod);
+
+        // ---- 仿真：极端慢设备（往返 500ms）下限封顶 200ms，不无止境上涨 ----
+        SimResult extreme = simulate(5, 5, 500, 0, 60);
+        eq("极端设备下限封顶", 200, extreme.floor);
+        eq("极端设备从未超过上限", 200, extreme.maxFloorSeen);
+        eq("极端设备实际周期受往返限制", 500, extreme.tailPeriod);
+
+        // ---- 仿真：已校准 13ms 下限的设备 ----
+        SimResult warm = simulate(5, 13, 12, 0, 100);
+        eq("预热下限不暴涨", 13, warm.floor);
+        eq("预热周期恒定", 1, warm.tailPeriodKinds);
+
+        // ---- 实时点击间隔曲线数据 LatencyTrace ----
+        LatencyTrace lt = new LatencyTrace();
+        eq("曲线空", 0, lt.size());
+        lt.push(5, 1, false, 1000);
+        eq("曲线1个点", 1, lt.size());
+        eq("第一拍没有间隔", 0, lt.current());
+        eq("第一拍开销仍记录", 5, lt.overheadAt(0));
+        lt.push(9, 2, true, 1010);
+        lt.push(3, 1, false, 1013);
+        eq("曲线3个点", 3, lt.size());
+        eq("最新间隔3", 3, lt.current());
+        eq("最大间隔10", 10, lt.max());
+        eq("最小间隔3", 3, lt.min());
+        eq("平均间隔取整7", 7, lt.average());
+        eq("间隔P95=10", 10, lt.p95());
+        eq("间隔样本2个", 2, lt.periodSamples());
+        eq("掉拍数1", 1, lt.dropCount());
+        eq("掉拍标记", true, lt.dropAt(1));
+        eq("非掉拍标记", false, lt.dropAt(0));
+        eq("按下时长记录", 2, lt.tapAt(1));
+        eq("开销记录", 9, lt.overheadAt(1));
+        lt.reset();
+        eq("重置后为空", 0, lt.size());
+        eq("重置后掉拍归零", 0, lt.dropTotal());
+        LatencyTrace ring = new LatencyTrace();
+        for (int i = 0; i < 200; i++) {
+            ring.push(i, 1, false, 1000 + i * 10L);
+        }
+        eq("环形容量120", LatencyTrace.CAP, ring.size());
+        eq("环形保留最新间隔10", 10, ring.current());
+        eq("环形保留最新开销199", 199, ring.overheadAt(0));
+        eq("环形间隔峰值10", 10, ring.max());
+
+        // ---- 事件日志 EventLog ----
+        EventLog.clear();
+        EventLog.addFloor("过载上调", 14, 21, 20, 4);
+        eq("日志1条", 1, EventLog.size());
+        String logText = EventLog.exportText();
+        eq("日志含类型", true, logText.contains("[过载上调]"));
+        eq("日志含前后值", true, logText.contains("14 → 21"));
+        eq("日志含开销", true, logText.contains("开销 16 ms"));
+        EventLog.add("测试完成", "10 ms");
+        eq("日志2条", 2, EventLog.size());
+        eq("日志按时间顺序", true, EventLog.exportText().indexOf("过载上调") < EventLog.exportText().indexOf("测试完成"));
+        EventLog.clear();
+        eq("日志清空", 0, EventLog.size());
+
+        // ---- 实时频率计量 ----
+        RateMeter rm = new RateMeter();
+        eq("空表无频率", 0.0, rm.cps());
+        eq("空表无间隔", 0L, rm.periodMs());
+        rm.push(1000);
+        eq("单点无频率", 0.0, rm.cps());
+        rm.push(1010);
+        rm.push(1020);
+        rm.push(1030);
+        eq("四点为100次/秒", 100.0, rm.cps());
+        eq("实测间隔10ms", 10L, rm.periodMs());
+        eq("采样计数", 4, rm.sampleCount());
+        rm.reset();
+        eq("重置后无频率", 0.0, rm.cps());
+        eq("重置后计数归零", 0, rm.sampleCount());
+
+        RateMeter rj = new RateMeter();
+        rj.push(0);
+        rj.push(10);
+        rj.push(25);
+        rj.push(35);
+        eq("抖动采样频率", 85.71428571428571, rj.cps());
+        eq("抖动间隔取整", 12L, rj.periodMs());
+
+        RateMeter overflow = new RateMeter();
+        for (int i = 0; i < 40; i++) {
+            overflow.push(i * 10L);
+        }
+        eq("环形溢出后频率仍准", 100.0, overflow.cps());
+        eq("环形溢出后间隔", 10L, overflow.periodMs());
+
+        // 文案
+        eq("不限文案", "不限", ClickLogic.formatLimit(0));
+        eq("数字文案", "500", ClickLogic.formatLimit(500));
+
+        System.out.println();
+        System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");
+        if (failed > 0) {
+            System.exit(1);
+        }
+    }
+}
