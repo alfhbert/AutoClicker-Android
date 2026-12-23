@@ -537,6 +537,102 @@ public class SelfTest {
         eq("不限文案", "不限", ClickLogic.formatLimit(0));
         eq("数字文案", "500", ClickLogic.formatLimit(500));
 
+        // ---- 录制 / 复现：RecordingSession（手势累积） ----
+        RecordingSession rs = new RecordingSession();
+        eq("录制 down", true, rs.down(100, 200, 1000));
+        eq("录制 重复down被拒", false, rs.down(100, 200, 1100));
+        rs.move(100, 200, 1010);   // 原地 → 不记点
+        rs.move(101, 200, 1020);   // 1px 抖动 → 不记点
+        rs.move(103, 204, 1040);   // 5px 位移 → 记点
+        RecordedGesture rg1 = rs.up(103, 204, 1100);
+        eq("录制 首条起点0", 0L, rg1.startMs);
+        eq("录制 首条时长100", 100, rg1.durationMs);
+        eq("录制 采样点2个", 2, rg1.pointCount());
+        eq("录制 第二点x", 103, rg1.xs[1]);
+        eq("录制 第二点y", 204, rg1.ys[1]);
+        eq("录制 多点是滑动", false, rg1.isTap());
+
+        // 第二条：隔一段再按，startMs 相对第一条按下时刻
+        eq("录制 第二条down", true, rs.down(500, 600, 2000));
+        RecordedGesture rg2 = rs.up(500, 600, 2060);
+        eq("录制 第二条起点1000", 1000L, rg2.startMs);
+        eq("录制 第二条时长60", 60, rg2.durationMs);
+        eq("录制 单点判定", true, rg2.isTap());
+
+        // 抬手点与最后采样点不同 → 补成路径终点
+        rs.down(0, 0, 3000);
+        rs.move(10, 0, 3010);
+        RecordedGesture rg3 = rs.up(20, 5, 3050);
+        eq("录制 抬手补点", 3, rg3.pointCount());
+        eq("录制 抬手补点x", 20, rg3.xs[2]);
+        eq("录制 抬手补点y", 5, rg3.ys[2]);
+        eq("录制 第三条起点2000", 2000L, rg3.startMs);
+
+        // 取消（多指/系统取消）：丢弃当前手势，不影响已完成的手势
+        rs.down(1, 1, 4000);
+        rs.cancel();
+        eq("录制 取消后up为空", null, rs.up(1, 1, 4050));
+        eq("录制 取消后非active", false, rs.isActive());
+        // 时长非法（抬得比按还早/同一刻）钳到 1 ms
+        rs.down(10, 10, 5000);
+        RecordedGesture rg4 = rs.up(10, 10, 5000);
+        eq("录制 零时长钳到1", 1, rg4.durationMs);
+        eq("录制 第四条起点4000", 4000L, rg4.startMs);
+        // 2px 整好达到采样门槛
+        rs.down(0, 0, 6000);
+        rs.move(2, 0, 6010);
+        eq("录制 2px位移记点", 2, rs.up(2, 0, 6020).pointCount());
+        rs.reset();
+        eq("录制 reset后起点-1", -1L, rs.recordStartAt());
+
+        // ---- RecordedScript：摘要 / 间隔 / 序列化 / 坐标映射 ----
+        RecordedScript sc = new RecordedScript(1080, 2400, java.util.Arrays.asList(rg1, rg2, rg4));
+        eq("脚本 步数3", 3, sc.count());
+        eq("脚本 总时长", 4001L, sc.totalMs());
+        eq("脚本 间隔1", 900L, sc.gapAfter(0));   // rg2.start 1000 - rg1.end 100
+        eq("脚本 间隔2", 2940L, sc.gapAfter(1));  // rg4.start 4000 - rg2.end 1060
+        eq("脚本 末条后间隔0", 0L, sc.gapAfter(2));
+        eq("脚本 摘要", "3 步 · 4.0 秒", sc.summary());
+        eq("脚本 映射X不缩放", 540f, sc.mapX(540, 1080));
+        eq("脚本 映射X缩放到2160", 1080f, sc.mapX(540, 2160));
+        eq("脚本 映射Y缩放到1200", 102f, sc.mapY(204, 1200));
+
+        RecordedScript back = RecordedScript.parse(sc.toText());
+        eq("脚本 往返非空", true, back != null);
+        eq("脚本 往返步数", 3, back.count());
+        eq("脚本 往返尺寸W", 1080, back.screenW());
+        eq("脚本 往返尺寸H", 2400, back.screenH());
+        eq("脚本 往返坐标", 204, back.gestureAt(0).ys[1]);
+        eq("脚本 往返起点", 4000L, back.gestureAt(2).startMs);
+        eq("脚本 往返末条时长", 1, back.gestureAt(2).durationMs);
+        eq("脚本 往返末条点数", 1, back.gestureAt(2).pointCount());
+        eq("脚本 往返路径点数", 2, back.gestureAt(0).pointCount());
+        eq("脚本 往返路径x", 103, back.gestureAt(0).xs[1]);
+        eq("脚本 往返文本一致", sc.toText(), back.toText());
+
+        // 非法输入一律返回 null，不抛异常
+        eq("脚本 解析null", null, RecordedScript.parse(null));
+        eq("脚本 解析空串", null, RecordedScript.parse(""));
+        eq("脚本 解析乱码", null, RecordedScript.parse("hello"));
+        eq("脚本 解析缺尺寸", null, RecordedScript.parse("ACREC1\nG 0 10 1 1 2\n"));
+        eq("脚本 解析点数不匹配", null, RecordedScript.parse("ACREC1\nS 1080 2400\nG 0 10 3 1 2 3 4\n"));
+        eq("脚本 解析负坐标", null, RecordedScript.parse("ACREC1\nS 1080 2400\nG 0 10 1 -5 3\n"));
+        eq("脚本 解析负起点", null, RecordedScript.parse("ACREC1\nS 1080 2400\nG -1 10 1 5 3\n"));
+        eq("脚本 解析零尺寸", null, RecordedScript.parse("ACREC1\nS 0 2400\nG 0 10 1 5 3\n"));
+        eq("脚本 解析无手势", null, RecordedScript.parse("ACREC1\nS 1080 2400\n"));
+        eq("脚本 解析缺字段", null, RecordedScript.parse("ACREC1\nS 1080 2400\nG 0 10\n"));
+
+        // ---- 复现重复次数档位 ----
+        eq("重复 1→2", 2, ClickLogic.stepRepeat(1, 1));
+        eq("重复 50→∞", 0, ClickLogic.stepRepeat(50, 1));
+        eq("重复 ∞→1", 1, ClickLogic.stepRepeat(0, 1));
+        eq("重复 1→反方向∞", 0, ClickLogic.stepRepeat(1, -1));
+        eq("重复 ∞→反方向50", 50, ClickLogic.stepRepeat(0, -1));
+        eq("重复 非法值归1", 1, ClickLogic.clampRepeat(7));
+        eq("重复 0保留∞", 0, ClickLogic.clampRepeat(0));
+        eq("重复 文案×5", "×5", ClickLogic.formatRepeat(5));
+        eq("重复 文案∞", "∞", ClickLogic.formatRepeat(0));
+
         System.out.println();
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");
         if (failed > 0) {

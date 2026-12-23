@@ -133,4 +133,36 @@ public final class ClickLogic {
     public static boolean shouldStop(int done, int limit) {
         return limit > 0 && done >= limit;
     }
+
+    // ---------------------------------------------------------------- 复现重复次数
+
+    /** 复现重复次数可选刻度，0 表示无限循环。 */
+    static final int[] REPEAT_STEPS = {1, 2, 3, 5, 10, 20, 50, 0};
+
+    public static int clampRepeat(int v) {
+        for (int s : REPEAT_STEPS) {
+            if (s == v) {
+                return v;
+            }
+        }
+        return 1;
+    }
+
+    /** 在刻度间循环切换：+1 到下一档（∞ 之后回到 ×1），-1 反方向。 */
+    public static int stepRepeat(int current, int dir) {
+        int idx = 0;
+        for (int i = 0; i < REPEAT_STEPS.length; i++) {
+            if (REPEAT_STEPS[i] == current) {
+                idx = i;
+                break;
+            }
+        }
+        int n = REPEAT_STEPS.length;
+        int next = dir >= 0 ? (idx + 1) % n : (idx - 1 + n) % n;
+        return REPEAT_STEPS[next];
+    }
+
+    public static String formatRepeat(int v) {
+        return v <= 0 ? "∞" : ("×" + v);
+    }
 }

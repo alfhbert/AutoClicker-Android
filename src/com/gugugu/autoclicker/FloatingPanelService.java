@@ -26,8 +26,12 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import java.util.ArrayList;
 
 /**
  * 悬浮控制面板：悬浮球 + 准星 + 设置面板，并驱动点击循环。
@@ -39,8 +43,19 @@ public class FloatingPanelService extends Service {
     private static final String ACTION_STOP = "com.gugugu.autoclicker.ACTION_STOP";
     private static final String ACTION_SHUTDOWN = "com.gugugu.autoclicker.ACTION_SHUTDOWN";
     private static final String ACTION_CALIBRATE = "com.gugugu.autoclicker.ACTION_CALIBRATE";
+    private static final String ACTION_RECORD_START = "com.gugugu.autoclicker.ACTION_RECORD_START";
+    private static final String ACTION_RECORD_STOP = "com.gugugu.autoclicker.ACTION_RECORD_STOP";
+    private static final String ACTION_REPLAY_START = "com.gugugu.autoclicker.ACTION_REPLAY_START";
+    private static final String ACTION_REPLAY_STOP = "com.gugugu.autoclicker.ACTION_REPLAY_STOP";
     /** 校准时长：与连点走同一条发拍链路，只是固定跑这么久。 */
     public static final long CALIBRATE_MS = 15_000L;
+
+    /** 录制每一步后，等触摸板先变成「不拦截」再透传同一手势给下面应用的等待时间。 */
+    private static final long PASS_THROUGH_DELAY_MS = 40L;
+    /** 一轮复现结束到下一轮开始之间的间隔。 */
+    private static final long REPLAY_LOOP_GAP_MS = 300L;
+    /** 手势回调兜底超时余量：超过 duration + 这个值还没回调就当作完成，避免调度卡死。 */
+    private static final long GESTURE_TIMEOUT_EXTRA_MS = 800L;
 
     private static final int BALL_DP = 52;
     private static final int CROSS_DP = 56;
@@ -82,6 +97,35 @@ public class FloatingPanelService extends Service {
         return pacing == null ? 0 : pacing.effectiveInterval();
     }
 
+    // ---- 录制 / 复现：给主界面读的状态
+
+    public boolean isRecordingForUi() {
+        return recording;
+    }
+
+    /** 录制中已录的步数。 */
+    public int recordedStepsForUi() {
+        return recorded.size();
+    }
+
+    public boolean isReplayingForUi() {
+        return replaying;
+    }
+
+    /** 已完成（或正在跑）的轮数，0 起。 */
+    public int replayLoopForUi() {
+        return replayLoop;
+    }
+
+    /** 当前轮已经发到第几步（0 起）。 */
+    public int replayIndexForUi() {
+        return replayIndex;
+    }
+
+    public int replayTotalForUi() {
+        return replayScript == null ? 0 : replayScript.count();
+    }
+
     /** 由主界面或通知栏触发：关闭整个悬浮窗服务（球、准星、面板一起消失）。 */
     /**
      * 就地校准：让<b>正在用的这套引擎</b>以 5 ms 目标跑 15 秒，把收敛出来的下限写回。
@@ -108,6 +152,33 @@ public class FloatingPanelService extends Service {
         }
     }
 
+    /** 开始录制（全屏触摸板）。 */
+    public static void startRecording(Context context) {
+        sendAction(context, ACTION_RECORD_START);
+    }
+
+    public static void stopRecording(Context context) {
+        sendAction(context, ACTION_RECORD_STOP);
+    }
+
+    /** 开始复现录好的操作（可重复多轮）。 */
+    public static void startReplay(Context context) {
+        sendAction(context, ACTION_REPLAY_START);
+    }
+
+    public static void stopReplay(Context context) {
+        sendAction(context, ACTION_REPLAY_STOP);
+    }
+
+    private static void sendAction(Context context, String action) {
+        try {
+            Intent it = new Intent(context, FloatingPanelService.class);
+            it.setAction(action);
+            context.startService(it);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private WindowManager wm;
     private final Handler handler = createAsyncHandler();
     private final Runnable calibrateTask = new Runnable() {
@@ -120,6 +191,32 @@ public class FloatingPanelService extends Service {
     private long calibrateEndAt;
     /** 校准是从"正在连点"里发起的：测完继续连点，而不是把它停掉。 */
     private boolean calibrateResumeRun;
+
+    // ---- 录制 / 复现
+    private boolean recording;
+    private View recordView;
+    private RecordTouchView recordSurface;
+    private TextView recordBarText;
+    private WindowManager.LayoutParams recordLp;
+    private final RecordingSession recordSession = new RecordingSession();
+    private final ArrayList<RecordedGesture> recorded = new ArrayList<>();
+    private RecordedScript script;
+    private int repeat = 1;
+    /** 录制时把每一步透传给下面应用的手势还在路上（触摸板此刻为不拦截）。 */
+    private boolean passPending;
+    private int passToken;
+    private boolean reopenPanelAfterRecord;
+
+    private boolean replaying;
+    private boolean awaitingReplay;
+    private int replayWaitToken = -1;
+    private int replaySeq;
+    private int replayIndex;
+    private int replayLoop;
+    private RecordedScript replayScript;
+    private TextView btnRecord;
+    private TextView btnReplay;
+    private TextView tvRecordInfo;
 
     private View ballView;
     private View crossView;
@@ -206,6 +303,20 @@ public class FloatingPanelService extends Service {
         }
     };
 
+    private final Runnable replayTask = new Runnable() {
+        @Override
+        public void run() {
+            dispatchReplayStep();
+        }
+    };
+
+    private final Runnable replayWatchdogTask = new Runnable() {
+        @Override
+        public void run() {
+            onReplayGestureDone(replayWaitToken);
+        }
+    };
+
     private int screenW;
     private int screenH;
     private int touchSlop;
@@ -214,8 +325,16 @@ public class FloatingPanelService extends Service {
     private final BroadcastReceiver screenOffReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (intent != null && Intent.ACTION_SCREEN_OFF.equals(intent.getAction()) && running) {
-                stopClicking();
+            if (intent != null && Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                if (running) {
+                    stopClicking();
+                }
+                if (replaying) {
+                    finishReplay("屏幕关闭，已停止复现", false);
+                }
+                if (recording) {
+                    finishRecording(true);
+                }
             }
         }
     };
@@ -255,6 +374,8 @@ public class FloatingPanelService extends Service {
         pacing.setAutoRaiseInStable(AppConfig.getAutoRaiseInStable(this));
         dropAutoStop = AppConfig.getDropAutoStop(this);
         touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
+        script = AppConfig.getRecordScript(this);
+        repeat = AppConfig.getRecordRepeat(this);
         measureScreen();
 
         if (!Settings.canDrawOverlays(this)) {
@@ -271,22 +392,47 @@ public class FloatingPanelService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
-            if (running) {
-                stopClicking();
+        if (intent != null) {
+            String action = intent.getAction();
+            if (ACTION_STOP.equals(action)) {
+                if (running) {
+                    stopClicking();
+                }
+                if (replaying) {
+                    finishReplay("已从通知栏停止复现", false);
+                }
+                if (recording) {
+                    finishRecording(true);
+                }
+                EventLog.add("通知栏", "点击了停止");
+            } else if (ACTION_CALIBRATE.equals(action)) {
+                startCalibration();
+            } else if (ACTION_SHUTDOWN.equals(action)) {
+                EventLog.add("主界面", "关闭悬浮窗服务");
+                shutdownSelf();
+            } else if (ACTION_RECORD_START.equals(action)) {
+                startRecording();
+            } else if (ACTION_RECORD_STOP.equals(action)) {
+                finishRecording(true);
+            } else if (ACTION_REPLAY_START.equals(action)) {
+                startReplay();
+            } else if (ACTION_REPLAY_STOP.equals(action)) {
+                if (replaying) {
+                    finishReplay("已停止复现", false);
+                }
             }
-            EventLog.add("通知栏", "点击了停止连点");
-        } else if (intent != null && ACTION_CALIBRATE.equals(intent.getAction())) {
-            startCalibration();
-        } else if (intent != null && ACTION_SHUTDOWN.equals(intent.getAction())) {
-            EventLog.add("主界面", "关闭悬浮窗服务");
-            shutdownSelf();
         }
         return START_NOT_STICKY;
     }
 
     /** 停止连点 → 撤掉所有悬浮窗 → 结束前台服务。 */
     private void shutdownSelf() {
+        if (recording) {
+            finishRecording(false);
+        }
+        if (replaying) {
+            finishReplay(null, false);
+        }
         if (running) {
             stopClicking();
         }
@@ -319,6 +465,13 @@ public class FloatingPanelService extends Service {
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         boolean wasRunning = running;
+        if (recording) {
+            // 旋转会改坐标基准：按旧方向的屏幕尺寸把已录部分收尾落盘
+            finishRecording(true);
+        }
+        if (replaying) {
+            finishReplay("屏幕方向变化，已停止复现", false);
+        }
         if (wasRunning) {
             stopClicking();
         }
@@ -337,11 +490,22 @@ public class FloatingPanelService extends Service {
         running = false;
         awaitingGesture = false;
         gestureSeq++;
+        recording = false;
+        replaying = false;
+        awaitingReplay = false;
+        passPending = false;
+        replaySeq++;
+        replayWaitToken = -1;
         handler.removeCallbacksAndMessages(null);
         unregisterScreenReceiver();
+        removeSafely(recordView);
         removeSafely(panelView);
         removeSafely(crossView);
         removeSafely(ballView);
+        recordView = null;
+        recordSurface = null;
+        recordBarText = null;
+        recordLp = null;
         panelView = null;
         crossView = null;
         ballView = null;
@@ -445,7 +609,7 @@ public class FloatingPanelService extends Service {
         }
         int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
-        if (running) {
+        if (running || replaying || recording) {
             flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         }
         crossLp.flags = flags;
@@ -623,6 +787,9 @@ public class FloatingPanelService extends Service {
         btnModeStable = null;
         btnAutoUp = null;
         chartMini = null;
+        btnRecord = null;
+        btnReplay = null;
+        tvRecordInfo = null;
         handler.removeCallbacks(rateTask);
     }
 
@@ -650,6 +817,28 @@ public class FloatingPanelService extends Service {
         chartMini = panelView.findViewById(R.id.chart_mini);
         TextView btnCollapse = panelView.findViewById(R.id.btn_collapse);
         TextView btnClose = panelView.findViewById(R.id.btn_close);
+
+        btnRecord = panelView.findViewById(R.id.btn_record);
+        btnReplay = panelView.findViewById(R.id.btn_replay);
+        tvRecordInfo = panelView.findViewById(R.id.tv_record_info);
+        btnRecord.setOnClickListener(v -> {
+            if (recording) {
+                finishRecording(true);
+            } else {
+                startRecording();
+            }
+        });
+        btnReplay.setOnClickListener(v -> {
+            if (replaying) {
+                finishReplay("已停止复现", false);
+            } else {
+                startReplay();
+            }
+        });
+        tvRecordInfo.setOnClickListener(v -> cycleRepeat());
+        script = AppConfig.getRecordScript(this);
+        repeat = AppConfig.getRecordRepeat(this);
+        updateRecordLabels();
 
         chartMini.setTrace(trace);
         chartMini.setCompact(true);
@@ -800,6 +989,10 @@ public class FloatingPanelService extends Service {
         if (calibrating) {
             return;
         }
+        if (recording || replaying) {
+            toast("正在录制/复现，先停下来再校准");
+            return;
+        }
         calibrateResumeRun = running;
         calibrating = true;
         calibrateEndAt = SystemClock.uptimeMillis() + CALIBRATE_MS;
@@ -874,6 +1067,14 @@ public class FloatingPanelService extends Service {
 
     private void startClicking() {
         if (running) {
+            return;
+        }
+        if (replaying) {
+            toast("正在复现，先停止复现再连点");
+            return;
+        }
+        if (recording) {
+            toast("正在录制，先完成录制");
             return;
         }
         if (ClickAccessibilityService.getInstance() == null) {
@@ -1225,6 +1426,478 @@ public class FloatingPanelService extends Service {
         }
     }
 
+    // ---------------------------------------------------------------- 录制 / 复现
+
+    /** 面板的重复次数：点一下切换一档（×1 → ×2 → … → ∞ → ×1）。 */
+    private void cycleRepeat() {
+        repeat = ClickLogic.stepRepeat(AppConfig.getRecordRepeat(this), 1);
+        AppConfig.setRecordRepeat(this, repeat);
+        updateRecordLabels();
+        toast("复现重复次数：" + ClickLogic.formatRepeat(repeat));
+    }
+
+    private void updateRecordLabels() {
+        if (btnRecord != null) {
+            if (recording) {
+                btnRecord.setText("■ 停止录制");
+                btnRecord.setTextColor(COL_WARN);
+            } else {
+                btnRecord.setText("● 录制操作");
+                btnRecord.setTextColor(COL_OK);
+            }
+        }
+        if (btnReplay != null) {
+            boolean has = script != null && script.count() > 0;
+            if (replaying) {
+                btnReplay.setText("■ 停止复现");
+                btnReplay.setTextColor(COL_WARN);
+            } else {
+                btnReplay.setText("▶ 复现");
+                btnReplay.setTextColor(has ? COL_OK : COL_FAINT);
+            }
+        }
+        if (tvRecordInfo != null) {
+            String info;
+            if (recording) {
+                info = "录制中 · 已录 " + recorded.size() + " 步";
+            } else if (replaying && replayScript != null) {
+                int rounds = AppConfig.getRecordRepeat(this);
+                int total = replayScript.count();
+                info = "复现中 " + (replayLoop + 1)
+                        + (rounds > 0 ? "/" + rounds : "/∞")
+                        + " 轮 · 第 " + Math.min(replayIndex + 1, total) + "/" + total + " 步";
+            } else if (script != null && script.count() > 0) {
+                info = "已录 " + script.summary() + " · "
+                        + ClickLogic.formatRepeat(AppConfig.getRecordRepeat(this));
+            } else {
+                info = "未录制 · 点「● 录制操作」开始";
+            }
+            tvRecordInfo.setText(info);
+        }
+    }
+
+    private void updateBallForState() {
+        if (ballLabel == null) {
+            return;
+        }
+        if (replaying) {
+            ballLabel.setText("停");
+            ballLabel.setTextColor(0xFFFF5C5C);
+        } else if (recording) {
+            ballLabel.setText("录");
+            ballLabel.setTextColor(COL_WARN);
+        } else {
+            ballLabel.setText("连");
+            ballLabel.setTextColor(COL_OK);
+        }
+    }
+
+    // ---- 录制
+
+    private void startRecording() {
+        if (recording) {
+            return;
+        }
+        if (ClickAccessibilityService.getInstance() == null) {
+            toast("请先在系统设置里开启「连点器」无障碍服务");
+            return;
+        }
+        if (replaying) {
+            toast("正在复现，先停止复现再录制");
+            return;
+        }
+        if (running) {
+            stopClicking();
+        }
+        reopenPanelAfterRecord = panelAdded;
+        if (panelAdded) {
+            hidePanel();
+        }
+        recorded.clear();
+        recordSession.reset();
+        passPending = false;
+        passToken++;
+        recording = true;
+        script = AppConfig.getRecordScript(this);
+        repeat = AppConfig.getRecordRepeat(this);
+        if (!addRecordOverlay()) {
+            recording = false;
+            boolean reopen = reopenPanelAfterRecord;
+            reopenPanelAfterRecord = false;
+            if (reopen) {
+                showPanel();
+            }
+            return;
+        }
+        updateCrossFlags();
+        updateBallForState();
+        updateRecordLabels();
+        EventLog.add("录制开始", "全屏触摸板 · 单指点击/长按/滑动，笔录同步透传");
+        toast("开始录制：在屏幕上操作，点顶部「完成」结束");
+    }
+
+    /** 铺全屏录制触摸板 + 顶部状态条（状态条自己吃掉触摸，不会录进去）。 */
+    private boolean addRecordOverlay() {
+        final FrameLayout root = new FrameLayout(this);
+
+        recordSurface = new RecordTouchView(this);
+        recordSurface.setHistory(recorded);
+        recordSurface.setListener(new RecordTouchView.Listener() {
+            @Override
+            public void onDown(float x, float y, long t) {
+                if (!recordSession.down(x, y, t)) {
+                    // 上一条手势没收到 UP（极少见）：丢掉它重新开始，避免录制卡死
+                    recordSession.cancel();
+                    recordSession.down(x, y, t);
+                }
+            }
+
+            @Override
+            public void onMove(float x, float y, long t) {
+                recordSession.move(x, y, t);
+            }
+
+            @Override
+            public void onUp(float x, float y, long t) {
+                onRecordedGesture(recordSession.up(x, y, t));
+            }
+
+            @Override
+            public void onCancel() {
+                recordSession.cancel();
+                if (recordSurface != null) {
+                    recordSurface.invalidate();
+                }
+            }
+        });
+        root.addView(recordSurface, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundResource(R.drawable.bg_panel);
+        bar.setPadding(dp(14), dp(8), dp(8), dp(8));
+        bar.setClickable(true);
+
+        recordBarText = new TextView(this);
+        recordBarText.setTextColor(COL_OK);
+        recordBarText.setTextSize(12);
+        recordBarText.setTypeface(Typeface.DEFAULT_BOLD);
+        recordBarText.setSingleLine(true);
+        recordBarText.setText("● 录制中 · 0 步");
+        bar.addView(recordBarText, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnCancel = new TextView(this);
+        btnCancel.setText("取消");
+        btnCancel.setTextSize(12);
+        btnCancel.setTextColor(COL_DIM);
+        btnCancel.setGravity(Gravity.CENTER);
+        btnCancel.setBackgroundResource(R.drawable.bg_step);
+        btnCancel.setPadding(dp(12), dp(7), dp(12), dp(7));
+        btnCancel.setOnClickListener(v -> finishRecording(false));
+        bar.addView(btnCancel);
+
+        TextView btnDone = new TextView(this);
+        btnDone.setText("完成");
+        btnDone.setTextSize(12);
+        btnDone.setTextColor(0xFF062018);
+        btnDone.setTypeface(Typeface.DEFAULT_BOLD);
+        btnDone.setGravity(Gravity.CENTER);
+        btnDone.setBackgroundResource(R.drawable.bg_btn_primary);
+        btnDone.setPadding(dp(14), dp(7), dp(14), dp(7));
+        btnDone.setOnClickListener(v -> finishRecording(true));
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.leftMargin = dp(6);
+        bar.addView(btnDone, dlp);
+
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.gravity = Gravity.TOP;
+        blp.leftMargin = dp(10);
+        blp.rightMargin = dp(10);
+        blp.topMargin = statusBarHeight() + dp(8);
+        root.addView(bar, blp);
+
+        recordView = root;
+        recordLp = baseParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT);
+        // 触摸板必须真的从屏幕 (0,0) 铺到整屏：录下的 getX()/getY() 才能直接当屏幕坐标回放。
+        if (Build.VERSION.SDK_INT >= 28) {
+            recordLp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            recordLp.setFitInsetsTypes(0);
+        }
+        try {
+            wm.addView(root, recordLp);
+            return true;
+        } catch (Throwable t) {
+            recordView = null;
+            recordLp = null;
+            recordSurface = null;
+            recordBarText = null;
+            toast("录制触摸板添加失败，请检查悬浮窗权限");
+            return false;
+        }
+    }
+
+    /** 手指抬起：记下一步，并把同一手势透传给下面的应用（录什么就替你真的操作什么）。 */
+    private void onRecordedGesture(RecordedGesture g) {
+        if (recordSurface != null) {
+            recordSurface.invalidate();
+        }
+        if (!recording || g == null) {
+            return;
+        }
+        recorded.add(g);
+        if (recordBarText != null) {
+            recordBarText.setText("● 录制中 · " + recorded.size() + " 步");
+        }
+        updateRecordLabels();
+        startPassThrough(g);
+    }
+
+    /**
+     * 把手势透传给下面应用：先把触摸板设成 FLAG_NOT_TOUCHABLE（否则注入的手势会又打回触摸板），
+     * 等窗口标志生效（PASS_THROUGH_DELAY_MS）再 dispatchGesture 同一路径，做完恢复可触摸。
+     */
+    private void startPassThrough(final RecordedGesture g) {
+        final int token = ++passToken;
+        passPending = true;
+        setRecordOverlayTouchable(false);
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (token != passToken || !recording || !passPending) {
+                    return;
+                }
+                ClickAccessibilityService svc = ClickAccessibilityService.getInstance();
+                if (svc == null) {
+                    endPassThrough(token);
+                    return;
+                }
+                boolean ok = svc.gesturePath(g.xs, g.ys, g.durationMs, new Runnable() {
+                    @Override
+                    public void run() {
+                        endPassThrough(token);
+                    }
+                });
+                if (!ok) {
+                    endPassThrough(token);
+                    return;
+                }
+                handler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        endPassThrough(token);
+                    }
+                }, g.durationMs + GESTURE_TIMEOUT_EXTRA_MS);
+            }
+        }, PASS_THROUGH_DELAY_MS);
+    }
+
+    private void endPassThrough(int token) {
+        if (token != passToken || !passPending) {
+            return;
+        }
+        passPending = false;
+        if (recording) {
+            setRecordOverlayTouchable(true);
+        }
+    }
+
+    private void setRecordOverlayTouchable(boolean touchable) {
+        if (recordLp == null || recordView == null) {
+            return;
+        }
+        if (touchable) {
+            recordLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        } else {
+            recordLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        }
+        try {
+            wm.updateViewLayout(recordView, recordLp);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 结束录制：save=true 保存已录部分（为空则保留旧脚本），false 丢弃。 */
+    private void finishRecording(boolean save) {
+        if (!recording) {
+            return;
+        }
+        recording = false;
+        passPending = false;
+        passToken++;
+        removeSafely(recordView);
+        recordView = null;
+        recordSurface = null;
+        recordBarText = null;
+        recordLp = null;
+        recordSession.reset();
+        if (save) {
+            if (recorded.isEmpty()) {
+                toast("没有录到任何操作，保留原有录制");
+            } else {
+                script = new RecordedScript(screenW, screenH, new ArrayList<>(recorded));
+                repeat = AppConfig.getRecordRepeat(this);
+                AppConfig.setRecordScript(this, script);
+                EventLog.add("录制完成", script.summary());
+                toast("已录制 " + script.summary());
+            }
+        } else {
+            EventLog.add("录制取消", "丢弃 " + recorded.size() + " 步");
+            toast("已取消录制");
+        }
+        recorded.clear();
+        updateCrossFlags();
+        updateBallForState();
+        updateRecordLabels();
+        boolean reopen = reopenPanelAfterRecord;
+        reopenPanelAfterRecord = false;
+        if (reopen && !replaying && !panelAdded) {
+            showPanel();
+        }
+    }
+
+    // ---- 复现
+
+    private void startReplay() {
+        if (replaying) {
+            return;
+        }
+        if (recording) {
+            toast("正在录制，先完成录制");
+            return;
+        }
+        if (ClickAccessibilityService.getInstance() == null) {
+            toast("请先在系统设置里开启「连点器」无障碍服务");
+            return;
+        }
+        if (script == null || script.count() == 0) {
+            toast("还没有录制操作：先点「● 录制操作」录一段");
+            return;
+        }
+        if (running) {
+            stopClicking();
+        }
+        repeat = AppConfig.getRecordRepeat(this);
+        replaying = true;
+        awaitingReplay = false;
+        replaySeq++;
+        replayIndex = 0;
+        replayLoop = 0;
+        replayScript = script;
+        if (panelAdded) {
+            hidePanel();
+        }
+        if (crosshair != null) {
+            crosshair.setRunning(true);
+        }
+        updateCrossFlags();
+        updateBallForState();
+        updateRecordLabels();
+        EventLog.add("复现开始", replayScript.summary() + " · 重复 " + ClickLogic.formatRepeat(repeat));
+        toast("开始复现：" + replayScript.summary() + " · 重复 " + ClickLogic.formatRepeat(repeat));
+        scheduleReplayStep(0L);
+    }
+
+    private void scheduleReplayStep(long delay) {
+        handler.removeCallbacks(replayTask);
+        if (delay <= 0L) {
+            handler.post(replayTask);
+        } else {
+            handler.postDelayed(replayTask, delay);
+        }
+    }
+
+    /** 发一条录制手势；完成后由 onReplayGestureDone 接着排下一条。 */
+    private void dispatchReplayStep() {
+        if (!replaying || replayScript == null) {
+            return;
+        }
+        ClickAccessibilityService svc = ClickAccessibilityService.getInstance();
+        if (svc == null) {
+            finishReplay("无障碍服务已断开，已停止复现", false);
+            return;
+        }
+        int n = replayScript.count();
+        if (replayIndex < 0 || replayIndex >= n) {
+            replayIndex = 0;
+        }
+        RecordedGesture g = replayScript.gestureAt(replayIndex);
+        final int token = ++replaySeq;
+        replayWaitToken = token;
+        awaitingReplay = true;
+        float[] xs = replayScript.mappedXs(g, screenW);
+        float[] ys = replayScript.mappedYs(g, screenH);
+        boolean ok = svc.gesturePath(xs, ys, g.durationMs, new Runnable() {
+            @Override
+            public void run() {
+                onReplayGestureDone(token);
+            }
+        });
+        if (!ok) {
+            awaitingReplay = false;
+            finishReplay("系统拒绝了手势注入，已停止复现", false);
+            return;
+        }
+        handler.removeCallbacks(replayWatchdogTask);
+        handler.postDelayed(replayWatchdogTask, g.durationMs + GESTURE_TIMEOUT_EXTRA_MS);
+        updateRecordLabels();
+    }
+
+    private void onReplayGestureDone(int token) {
+        if (!replaying || !awaitingReplay || token != replayWaitToken) {
+            return;
+        }
+        awaitingReplay = false;
+        handler.removeCallbacks(replayWatchdogTask);
+        int n = replayScript.count();
+        replayIndex++;
+        if (replayIndex < n) {
+            // 下一条按录下来的间隔排：按下时刻差 - 当前条时长
+            scheduleReplayStep(replayScript.gapAfter(replayIndex - 1));
+            updateRecordLabels();
+            return;
+        }
+        // 一轮走完
+        replayLoop++;
+        repeat = AppConfig.getRecordRepeat(this);
+        if (repeat > 0 && replayLoop >= repeat) {
+            finishReplay("复现完成：" + repeat + " 轮 · " + n + " 步", true);
+            return;
+        }
+        replayIndex = 0;
+        scheduleReplayStep(REPLAY_LOOP_GAP_MS);
+        updateRecordLabels();
+    }
+
+    private void finishReplay(String message, boolean completed) {
+        if (!replaying) {
+            return;
+        }
+        replaying = false;
+        awaitingReplay = false;
+        replayWaitToken = -1;
+        handler.removeCallbacks(replayTask);
+        handler.removeCallbacks(replayWatchdogTask);
+        if (crosshair != null) {
+            crosshair.setRunning(false);
+        }
+        updateCrossFlags();
+        updateBallForState();
+        updateRecordLabels();
+        if (message != null) {
+            EventLog.add(completed ? "复现完成" : "停止复现", message);
+            toast(message);
+        }
+    }
+
     // ---------------------------------------------------------------- 拖动
 
     private final class DragListener implements View.OnTouchListener {
@@ -1280,7 +1953,12 @@ public class FloatingPanelService extends Service {
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
                     if (!moved && tapTogglesPanel && target == ballView) {
-                        togglePanel();
+                        if (replaying) {
+                            // 复现中球变成「停」：点一下停止复现
+                            finishReplay("已停止复现", false);
+                        } else {
+                            togglePanel();
+                        }
                     }
                     if (target == crossView) {
                         saveCrossCenter();
@@ -1321,6 +1999,18 @@ public class FloatingPanelService extends Service {
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    /** 状态栏高度（录制顶部条要避开它，否则「完成/取消」会被状态栏挡住）。 */
+    private int statusBarHeight() {
+        try {
+            int id = getResources().getIdentifier("status_bar_height", "dimen", "android");
+            if (id > 0) {
+                return getResources().getDimensionPixelSize(id);
+            }
+        } catch (Throwable ignored) {
+        }
+        return dp(24);
     }
 
     private void toast(String text) {

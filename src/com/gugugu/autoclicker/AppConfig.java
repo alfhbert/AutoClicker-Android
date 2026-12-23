@@ -18,6 +18,8 @@ public final class AppConfig {
     private static final String K_TESTED_AT = "tested_at";
     private static final String K_AUTO_RAISE = "auto_raise_stable";
     private static final String K_DROP_AUTO_STOP = "drop_auto_stop";
+    private static final String K_RECORD_SCRIPT = "record_script";
+    private static final String K_RECORD_REPEAT = "record_repeat";
 
     private AppConfig() {
     }
@@ -138,6 +140,38 @@ public final class AppConfig {
 
     public static void setDropAutoStop(Context c, boolean on) {
         sp(c).edit().putBoolean(K_DROP_AUTO_STOP, on).apply();
+    }
+
+    // ---------------------------------------------------------------- 录制 / 复现
+
+    /** 录制脚本的原始文本（未解析）；没有录制过返回 null。 */
+    public static String getRecordScriptRaw(Context c) {
+        return sp(c).getString(K_RECORD_SCRIPT, null);
+    }
+
+    public static RecordedScript getRecordScript(Context c) {
+        String raw = getRecordScriptRaw(c);
+        if (raw == null || raw.isEmpty()) {
+            return null;
+        }
+        return RecordedScript.parse(raw);
+    }
+
+    public static void setRecordScript(Context c, RecordedScript script) {
+        if (script == null) {
+            sp(c).edit().remove(K_RECORD_SCRIPT).apply();
+        } else {
+            sp(c).edit().putString(K_RECORD_SCRIPT, script.toText()).apply();
+        }
+    }
+
+    /** 复现重复次数（档位见 ClickLogic.REPEAT_STEPS，0 表示无限循环），默认 1。 */
+    public static int getRecordRepeat(Context c) {
+        return ClickLogic.clampRepeat(sp(c).getInt(K_RECORD_REPEAT, 1));
+    }
+
+    public static void setRecordRepeat(Context c, int v) {
+        sp(c).edit().putInt(K_RECORD_REPEAT, ClickLogic.clampRepeat(v)).apply();
     }
 
 }

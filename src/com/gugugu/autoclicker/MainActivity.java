@@ -30,6 +30,11 @@ public class MainActivity extends Activity {
     private static final int COLOR_FAINT = 0xFF5E6B78;
     private static final int COLOR_DIM = 0xFF93A1AE;
     private static final long UI_REFRESH_MS = 300L;
+    /** 从首页点录制/复现：先退到后台，等用户切到目标应用再开始。 */
+    private static final long SWITCH_DELAY_MS = 5000L;
+    private static final int DELAY_NONE = 0;
+    private static final int DELAY_RECORD = 1;
+    private static final int DELAY_REPLAY = 2;
 
     private View scroll;
     private TextView tvFloorState;
@@ -43,6 +48,32 @@ public class MainActivity extends Activity {
     private TextView btnSettings;
     private TextView tvChartStats;
     private LatencyChartView chartMain;
+
+    private TextView tvRecordState;
+    private TextView btnRecord;
+    private TextView btnReplay;
+    private TextView tvRepeat;
+    private int pendingAction = DELAY_NONE;
+    private long pendingEndAt;
+    private String scriptRawCache;
+    private RecordedScript scriptCache;
+    /** 上一次画到按钮上的样式（0 普通 / 1 停止中），避免 300 ms 刷新反复重设背景。 */
+    private int recBtnStyle = -1;
+    private int repBtnStyle = -1;
+
+    private final Runnable pendingActionTask = new Runnable() {
+        @Override
+        public void run() {
+            int action = pendingAction;
+            pendingAction = DELAY_NONE;
+            if (action == DELAY_RECORD) {
+                FloatingPanelService.startRecording(MainActivity.this);
+            } else if (action == DELAY_REPLAY) {
+                FloatingPanelService.startReplay(MainActivity.this);
+            }
+            refreshRecordUi();
+        }
+    };
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final LatencyTrace trace = LatencyTrace.shared();
@@ -68,6 +99,7 @@ public class MainActivity extends Activity {
         public void run() {
             refreshReadiness();
             refreshFloatingButton();
+            refreshRecordUi();
             updateChartStats();
             chartMain.invalidate();
             uiHandler.postDelayed(this, UI_REFRESH_MS);
@@ -90,6 +122,10 @@ public class MainActivity extends Activity {
         chartMain = findViewById(R.id.chart_main);
         btnFloating = findViewById(R.id.btn_start);
         btnCalibrateMain = findViewById(R.id.btn_calibrate_main);
+        tvRecordState = findViewById(R.id.tv_record_state);
+        btnRecord = findViewById(R.id.btn_record);
+        btnReplay = findViewById(R.id.btn_replay);
+        tvRepeat = findViewById(R.id.tv_repeat);
 
         chartMain.setTrace(trace);
         chartMain.setActive(false);
@@ -98,8 +134,13 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(this, SettingsActivity.class)));
         btnFloating.setOnClickListener(v -> toggleFloatingPanel());
         btnCalibrateMain.setOnClickListener(v -> startCalibration());
+        btnRecord.setOnClickListener(v -> onRecordClicked());
+        btnReplay.setOnClickListener(v -> onReplayClicked());
+        findViewById(R.id.btn_repeat_minus).setOnClickListener(v -> changeRepeat(-1));
+        findViewById(R.id.btn_repeat_plus).setOnClickListener(v -> changeRepeat(1));
 
         refreshReadiness();
+        refreshRecordUi();
 
         if (Build.VERSION.SDK_INT >= 33) {
             try {
@@ -125,8 +166,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (pendingAction != DELAY_NONE) {
+            // 5 秒内回到本页：视为取消
+            cancelPendingAction("已取消，未开始");
+        }
         refreshReadiness();
         refreshFloatingButton();
+        refreshRecordUi();
         updateChartStats();
         chartMain.invalidate();
         chartMain.setActive(FloatingPanelService.isAlive());
@@ -195,6 +241,196 @@ public class MainActivity extends Activity {
         FloatingPanelService.calibrate(this);
         Toast.makeText(this, "校准中：15 秒后自动写回下限", Toast.LENGTH_SHORT).show();
         refreshFloatingButton();
+    }
+
+    // ---------------------------------------------------------------- 录制 / 复现
+
+    /** 缓存解析结果：300 ms 的 uiTick 不必每次都把脚本文本重新解析一遍。 */
+    private RecordedScript cachedScript() {
+        String raw = AppConfig.getRecordScriptRaw(this);
+        if (raw == null || raw.isEmpty()) {
+            scriptRawCache = null;
+            scriptCache = null;
+            return null;
+        }
+        if (scriptRawCache == null || !scriptRawCache.equals(raw)) {
+            scriptRawCache = raw;
+            scriptCache = RecordedScript.parse(raw);
+        }
+        return scriptCache;
+    }
+
+    private boolean readyForGestureAction() {
+        if (!isAccessibilityEnabled(this)) {
+            Toast.makeText(this, "请先在设置里开启无障碍服务", Toast.LENGTH_SHORT).show();
+            startActivity(new Intent(this, SettingsActivity.class));
+            return false;
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "请先在设置里授予悬浮窗权限", Toast.LENGTH_SHORT).show();
+            startActivity(new Intent(this, SettingsActivity.class));
+            return false;
+        }
+        return true;
+    }
+
+    private boolean ensureServiceStarted() {
+        if (FloatingPanelService.isAlive()) {
+            return true;
+        }
+        try {
+            startService(new Intent(this, FloatingPanelService.class));
+            return true;
+        } catch (Throwable t) {
+            Toast.makeText(this, "启动悬浮服务失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+            return false;
+        }
+    }
+
+    private void onRecordClicked() {
+        FloatingPanelService svc = FloatingPanelService.getInstance();
+        if (svc != null && svc.isRecordingForUi()) {
+            FloatingPanelService.stopRecording(this);
+            return;
+        }
+        if (pendingAction != DELAY_NONE) {
+            cancelPendingAction("已取消，未开始");
+            return;
+        }
+        if (!readyForGestureAction() || !ensureServiceStarted()) {
+            return;
+        }
+        startDelayedSwitch(DELAY_RECORD, "5 秒后开始录制，请切到要录制的界面");
+    }
+
+    private void onReplayClicked() {
+        FloatingPanelService svc = FloatingPanelService.getInstance();
+        if (svc != null && svc.isReplayingForUi()) {
+            FloatingPanelService.stopReplay(this);
+            Toast.makeText(this, "已停止复现", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (pendingAction != DELAY_NONE) {
+            cancelPendingAction("已取消，未开始");
+            return;
+        }
+        if (!readyForGestureAction()) {
+            return;
+        }
+        RecordedScript s = cachedScript();
+        if (s == null || s.count() == 0) {
+            Toast.makeText(this, "还没有录制操作，先点「● 录制操作」", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!ensureServiceStarted()) {
+            return;
+        }
+        startDelayedSwitch(DELAY_REPLAY, "5 秒后开始复现，请切到要操作的界面");
+    }
+
+    private void changeRepeat(int dir) {
+        int r = ClickLogic.stepRepeat(AppConfig.getRecordRepeat(this), dir);
+        AppConfig.setRecordRepeat(this, r);
+        refreshRecordUi();
+    }
+
+    /** 先退到后台（回到上一个应用/桌面），SWITCH_DELAY_MS 后再让服务开始录制或复现。 */
+    private void startDelayedSwitch(int action, String message) {
+        pendingAction = action;
+        pendingEndAt = SystemClock.uptimeMillis() + SWITCH_DELAY_MS;
+        uiHandler.removeCallbacks(pendingActionTask);
+        uiHandler.postDelayed(pendingActionTask, SWITCH_DELAY_MS);
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+        moveTaskToBack(true);
+        refreshRecordUi();
+    }
+
+    private void cancelPendingAction(String message) {
+        if (pendingAction == DELAY_NONE) {
+            return;
+        }
+        pendingAction = DELAY_NONE;
+        uiHandler.removeCallbacks(pendingActionTask);
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+        refreshRecordUi();
+    }
+
+    /** 首页「录制与复现」卡片：状态、按钮文案、重复次数都从服务实时状态 + 配置读。 */
+    private void refreshRecordUi() {
+        if (tvRecordState == null) {
+            return;
+        }
+        FloatingPanelService svc = FloatingPanelService.getInstance();
+        boolean recording = svc != null && svc.isRecordingForUi();
+        boolean replaying = svc != null && svc.isReplayingForUi();
+        RecordedScript script = cachedScript();
+        int repeat = AppConfig.getRecordRepeat(this);
+        if (tvRepeat != null) {
+            tvRepeat.setText(ClickLogic.formatRepeat(repeat));
+        }
+
+        if (pendingAction != DELAY_NONE) {
+            long left = Math.max(0L, pendingEndAt - SystemClock.uptimeMillis());
+            long sec = (left + 999L) / 1000L;
+            tvRecordState.setTextColor(COLOR_WARN);
+            tvRecordState.setText((pendingAction == DELAY_RECORD ? "录制" : "复现")
+                    + "将在 " + sec + " 秒后开始 · 请切到目标界面（回到本页即取消）");
+        } else if (recording) {
+            tvRecordState.setTextColor(COLOR_WARN);
+            tvRecordState.setText("录制中 · 已录 " + (svc == null ? 0 : svc.recordedStepsForUi())
+                    + " 步 · 点屏幕顶部「完成」结束");
+        } else if (replaying) {
+            tvRecordState.setTextColor(COLOR_OK);
+            int total = Math.max(1, svc.replayTotalForUi());
+            int cur = Math.min(svc.replayIndexForUi() + 1, total);
+            tvRecordState.setText("复现中 · 第 " + (svc.replayLoopForUi() + 1) + " 轮"
+                    + (repeat > 0 ? " / " + repeat : "（∞）")
+                    + " · 第 " + cur + "/" + total + " 步");
+        } else if (script != null && script.count() > 0) {
+            tvRecordState.setTextColor(COLOR_DIM);
+            tvRecordState.setText("已录制 " + script.summary() + " · 重复 "
+                    + ClickLogic.formatRepeat(repeat));
+        } else {
+            tvRecordState.setTextColor(COLOR_DIM);
+            tvRecordState.setText("还没有录制 · 点「录制操作」录一段点击/长按/滑动");
+        }
+
+        if (btnRecord != null) {
+            if (recording) {
+                btnRecord.setText("■ 停止录制");
+                if (recBtnStyle != 1) {
+                    btnRecord.setBackgroundResource(R.drawable.bg_btn_danger);
+                    btnRecord.setTextColor(COLOR_WARN);
+                    recBtnStyle = 1;
+                }
+            } else {
+                btnRecord.setText("● 录制操作");
+                if (recBtnStyle != 0) {
+                    btnRecord.setBackgroundResource(R.drawable.bg_btn_ghost);
+                    btnRecord.setTextColor(COLOR_OK);
+                    recBtnStyle = 0;
+                }
+            }
+        }
+        if (btnReplay != null) {
+            boolean has = script != null && script.count() > 0;
+            int want = replaying ? 2 : (has ? 1 : 0);
+            if (replaying) {
+                btnReplay.setText("■ 停止复现");
+            } else {
+                btnReplay.setText("▶ 复现");
+            }
+            if (repBtnStyle != want) {
+                if (replaying) {
+                    btnReplay.setBackgroundResource(R.drawable.bg_btn_danger);
+                    btnReplay.setTextColor(COLOR_WARN);
+                } else {
+                    btnReplay.setBackgroundResource(R.drawable.bg_btn_ghost);
+                    btnReplay.setTextColor(has ? COLOR_OK : COLOR_FAINT);
+                }
+                repBtnStyle = want;
+            }
+        }
     }
 
     /**
@@ -347,7 +583,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Throwable t) {
-            return "2.0.2";
+            return "2.2.0";
         }
     }
 

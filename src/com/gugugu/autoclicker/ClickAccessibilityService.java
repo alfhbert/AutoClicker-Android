@@ -123,4 +123,70 @@ public class ClickAccessibilityService extends AccessibilityService {
             return false;
         }
     }
+
+    /**
+     * 注入一条录制下来的手势路径：单点（moveTo）是点击/长按，多点（moveTo + lineTo…）是滑动。
+     *
+     * @param xs         路径点 x（屏幕坐标），至少 1 个
+     * @param ys         路径点 y，与 xs 等长
+     * @param durationMs 整条路径的时长（ms），至少 1
+     * @param onDone     手势完成或取消后的回调（运行在主线程），可为 null
+     * @return false 表示系统拒绝注入或参数非法
+     */
+    public boolean gesturePath(float[] xs, float[] ys, long durationMs, final Runnable onDone) {
+        if (xs == null || ys == null || xs.length == 0 || xs.length != ys.length) {
+            return false;
+        }
+        try {
+            reusablePath.reset();
+            reusablePath.moveTo(xs[0], ys[0]);
+            for (int i = 1; i < xs.length; i++) {
+                reusablePath.lineTo(xs[i], ys[i]);
+            }
+            return dispatchBuiltPath(durationMs, onDone);
+        } catch (Throwable t) {
+            currentGesture = null;
+            pendingDone = null;
+            return false;
+        }
+    }
+
+    /** 同上，坐标不缩放的原样路径（录制时透传用）。 */
+    public boolean gesturePath(int[] xs, int[] ys, long durationMs, final Runnable onDone) {
+        if (xs == null || ys == null || xs.length == 0 || xs.length != ys.length) {
+            return false;
+        }
+        try {
+            reusablePath.reset();
+            reusablePath.moveTo(xs[0], ys[0]);
+            for (int i = 1; i < xs.length; i++) {
+                reusablePath.lineTo(xs[i], ys[i]);
+            }
+            return dispatchBuiltPath(durationMs, onDone);
+        } catch (Throwable t) {
+            currentGesture = null;
+            pendingDone = null;
+            return false;
+        }
+    }
+
+    /** reusablePath 已经拼好，这里负责包成 GestureDescription 并派发。 */
+    private boolean dispatchBuiltPath(long durationMs, final Runnable onDone) {
+        long duration = Math.max(1L, durationMs);
+        GestureDescription.StrokeDescription stroke =
+                new GestureDescription.StrokeDescription(reusablePath, 0, duration);
+        GestureDescription gesture = new GestureDescription.Builder()
+                .addStroke(stroke)
+                .build();
+
+        currentGesture = gesture;
+        pendingDone = onDone;
+        boolean ok = dispatchGesture(gesture,
+                onDone == null ? null : sharedCallback, null);
+        if (!ok) {
+            currentGesture = null;
+            pendingDone = null;
+        }
+        return ok;
+    }
 }
