@@ -20,6 +20,7 @@ public final class AppConfig {
     private static final String K_DROP_AUTO_STOP = "drop_auto_stop";
     private static final String K_RECORD_SCRIPT = "record_script";
     private static final String K_RECORD_REPEAT = "record_repeat";
+    private static final String K_RECORD_SPEED = "record_speed";
 
     private AppConfig() {
     }
@@ -172,6 +173,15 @@ public final class AppConfig {
 
     public static void setRecordRepeat(Context c, int v) {
         sp(c).edit().putInt(K_RECORD_REPEAT, ClickLogic.clampRepeat(v)).apply();
+    }
+
+    /** 复现播放倍率（百分比，档位见 ClickLogic.SPEED_STEPS），默认 100 = 1×。 */
+    public static int getRecordSpeed(Context c) {
+        return ClickLogic.clampSpeed(sp(c).getInt(K_RECORD_SPEED, ClickLogic.SPEED_DEFAULT));
+    }
+
+    public static void setRecordSpeed(Context c, int v) {
+        sp(c).edit().putInt(K_RECORD_SPEED, ClickLogic.clampSpeed(v)).apply();
     }
 
 }

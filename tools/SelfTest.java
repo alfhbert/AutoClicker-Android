@@ -633,6 +633,29 @@ public class SelfTest {
         eq("重复 文案×5", "×5", ClickLogic.formatRepeat(5));
         eq("重复 文案∞", "∞", ClickLogic.formatRepeat(0));
 
+        // ---- 复现倍率：档位 / 文案 / 时长与间隔缩放 ----
+        eq("倍率 0.5×文案", "0.5×", ClickLogic.formatSpeed(50));
+        eq("倍率 1×文案", "1×", ClickLogic.formatSpeed(100));
+        eq("倍率 1.5×文案", "1.5×", ClickLogic.formatSpeed(150));
+        eq("倍率 2×文案", "2×", ClickLogic.formatSpeed(200));
+        eq("倍率 5×文案", "5×", ClickLogic.formatSpeed(500));
+        eq("倍率 非法值默认1×", 100, ClickLogic.clampSpeed(123));
+        eq("倍率 0 非法默认1×", 100, ClickLogic.clampSpeed(0));
+        eq("倍率 1×→1.5×", 150, ClickLogic.stepSpeed(100, 1));
+        eq("倍率 5×→回0.5×", 50, ClickLogic.stepSpeed(500, 1));
+        eq("倍率 0.5×→反方向5×", 500, ClickLogic.stepSpeed(50, -1));
+        eq("倍率 1×→反方向0.5×", 50, ClickLogic.stepSpeed(100, -1));
+        eq("倍率 2×时60ms→30ms", 30, ClickLogic.scaleDuration(60, 200));
+        eq("倍率 0.5×时60ms→120ms", 120, ClickLogic.scaleDuration(60, 50));
+        eq("倍率 1.5×时60ms→40ms", 40, ClickLogic.scaleDuration(60, 150));
+        eq("倍率 5×时1ms最少1ms", 1, ClickLogic.scaleDuration(1, 500));
+        eq("倍率 2×间隔900→450", 450L, ClickLogic.scaleGap(900, 200));
+        eq("倍率 0.5×间隔900→1800", 1800L, ClickLogic.scaleGap(900, 50));
+        eq("倍率 5×间隔1→0", 0L, ClickLogic.scaleGap(1, 500));
+        eq("倍率 间隔0仍为0", 0L, ClickLogic.scaleGap(0, 200));
+        eq("倍率 非法入参按1×", 60, ClickLogic.scaleDuration(60, 7));
+        eq("倍率 慢放不缩到0", 1, ClickLogic.scaleDuration(1, 100));
+
         System.out.println();
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");
         if (failed > 0) {

@@ -165,4 +165,62 @@ public final class ClickLogic {
     public static String formatRepeat(int v) {
         return v <= 0 ? "∞" : ("×" + v);
     }
+
+    // ---------------------------------------------------------------- 复现倍率
+
+    /** 复现播放倍率刻度（百分比）：50 = 0.5× 慢放，100 = 原速 1×，500 = 5×。 */
+    static final int[] SPEED_STEPS = {50, 100, 150, 200, 300, 500};
+    public static final int SPEED_DEFAULT = 100;
+
+    public static int clampSpeed(int v) {
+        for (int s : SPEED_STEPS) {
+            if (s == v) {
+                return v;
+            }
+        }
+        return SPEED_DEFAULT;
+    }
+
+    /** 在倍率刻度间循环切换：+1 到下一档（5× 之后回到 0.5×），-1 反方向。 */
+    public static int stepSpeed(int current, int dir) {
+        int idx = 1; // 默认落在 1×
+        for (int i = 0; i < SPEED_STEPS.length; i++) {
+            if (SPEED_STEPS[i] == current) {
+                idx = i;
+                break;
+            }
+        }
+        int n = SPEED_STEPS.length;
+        int next = dir >= 0 ? (idx + 1) % n : (idx - 1 + n) % n;
+        return SPEED_STEPS[next];
+    }
+
+    public static String formatSpeed(int v) {
+        int sp = clampSpeed(v);
+        if (sp % 100 == 0) {
+            return (sp / 100) + "×";
+        }
+        int whole = sp / 100;
+        int frac = (sp % 100) / 10; // 刻度只有 50 / 150 带小数位
+        if (frac == 0) {
+            return (whole + 1) + "×";
+        }
+        return whole + "." + frac + "×";
+    }
+
+    /** 按倍率缩放一条手势的时长（ms）：倍率越高越短，最少 1 ms。 */
+    public static int scaleDuration(int ms, int speedPercent) {
+        int sp = clampSpeed(speedPercent);
+        long scaled = (Math.max(1, ms) * 100L + sp / 2L) / sp;
+        return (int) Math.max(1L, scaled);
+    }
+
+    /** 按倍率缩放两拍之间的间隔（ms）：可以为 0，不会为负。 */
+    public static long scaleGap(long gapMs, int speedPercent) {
+        if (gapMs <= 0L) {
+            return 0L;
+        }
+        int sp = clampSpeed(speedPercent);
+        return Math.max(0L, (gapMs * 100L + sp / 2L) / sp);
+    }
 }

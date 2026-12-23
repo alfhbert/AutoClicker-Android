@@ -53,6 +53,7 @@ public class MainActivity extends Activity {
     private TextView btnRecord;
     private TextView btnReplay;
     private TextView tvRepeat;
+    private TextView tvSpeed;
     private int pendingAction = DELAY_NONE;
     private long pendingEndAt;
     private String scriptRawCache;
@@ -126,6 +127,7 @@ public class MainActivity extends Activity {
         btnRecord = findViewById(R.id.btn_record);
         btnReplay = findViewById(R.id.btn_replay);
         tvRepeat = findViewById(R.id.tv_repeat);
+        tvSpeed = findViewById(R.id.tv_speed);
 
         chartMain.setTrace(trace);
         chartMain.setActive(false);
@@ -138,6 +140,8 @@ public class MainActivity extends Activity {
         btnReplay.setOnClickListener(v -> onReplayClicked());
         findViewById(R.id.btn_repeat_minus).setOnClickListener(v -> changeRepeat(-1));
         findViewById(R.id.btn_repeat_plus).setOnClickListener(v -> changeRepeat(1));
+        findViewById(R.id.btn_speed_minus).setOnClickListener(v -> changeSpeed(-1));
+        findViewById(R.id.btn_speed_plus).setOnClickListener(v -> changeSpeed(1));
 
         refreshReadiness();
         refreshRecordUi();
@@ -334,6 +338,12 @@ public class MainActivity extends Activity {
         refreshRecordUi();
     }
 
+    private void changeSpeed(int dir) {
+        int sp = ClickLogic.stepSpeed(AppConfig.getRecordSpeed(this), dir);
+        AppConfig.setRecordSpeed(this, sp);
+        refreshRecordUi();
+    }
+
     /** 先退到后台（回到上一个应用/桌面），SWITCH_DELAY_MS 后再让服务开始录制或复现。 */
     private void startDelayedSwitch(int action, String message) {
         pendingAction = action;
@@ -365,8 +375,12 @@ public class MainActivity extends Activity {
         boolean replaying = svc != null && svc.isReplayingForUi();
         RecordedScript script = cachedScript();
         int repeat = AppConfig.getRecordRepeat(this);
+        int speed = AppConfig.getRecordSpeed(this);
         if (tvRepeat != null) {
             tvRepeat.setText(ClickLogic.formatRepeat(repeat));
+        }
+        if (tvSpeed != null) {
+            tvSpeed.setText(ClickLogic.formatSpeed(speed));
         }
 
         if (pendingAction != DELAY_NONE) {
@@ -385,11 +399,11 @@ public class MainActivity extends Activity {
             int cur = Math.min(svc.replayIndexForUi() + 1, total);
             tvRecordState.setText("复现中 · 第 " + (svc.replayLoopForUi() + 1) + " 轮"
                     + (repeat > 0 ? " / " + repeat : "（∞）")
-                    + " · 第 " + cur + "/" + total + " 步");
+                    + " · 第 " + cur + "/" + total + " 步 · " + ClickLogic.formatSpeed(speed));
         } else if (script != null && script.count() > 0) {
             tvRecordState.setTextColor(COLOR_DIM);
             tvRecordState.setText("已录制 " + script.summary() + " · 重复 "
-                    + ClickLogic.formatRepeat(repeat));
+                    + ClickLogic.formatRepeat(repeat) + " · 倍率 " + ClickLogic.formatSpeed(speed));
         } else {
             tvRecordState.setTextColor(COLOR_DIM);
             tvRecordState.setText("还没有录制 · 点「录制操作」录一段点击/长按/滑动");
@@ -583,7 +597,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Throwable t) {
-            return "2.2.0";
+            return "2.3.0";
         }
     }
 

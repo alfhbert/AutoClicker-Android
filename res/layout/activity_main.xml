@@ -341,12 +341,63 @@
                         android:textSize="14sp" />
                 </LinearLayout>
 
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="播放倍率"
+                        android:textColor="@color/text_dim"
+                        android:textSize="11sp" />
+
+                    <TextView
+                        android:id="@+id/btn_speed_minus"
+                        android:layout_width="36dp"
+                        android:layout_height="32dp"
+                        android:background="@drawable/bg_step"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="－"
+                        android:textColor="@color/text"
+                        android:textSize="14sp" />
+
+                    <TextView
+                        android:id="@+id/tv_speed"
+                        android:layout_width="56dp"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:singleLine="true"
+                        android:text="1×"
+                        android:textColor="@color/accent"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btn_speed_plus"
+                        android:layout_width="36dp"
+                        android:layout_height="32dp"
+                        android:background="@drawable/bg_step"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="＋"
+                        android:textColor="@color/text"
+                        android:textSize="14sp" />
+                </LinearLayout>
+
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:lineSpacingExtra="2dp"
-                    android:text="点录制/复现会先退到后台、5 秒后开始，请在这 5 秒内切到要操作的界面；5 秒内回到本页即取消。也可以在目标应用里点悬浮球 → 面板里的「● 录制操作 / ▶ 复现」立即开始。录制时全屏铺一层透明触摸板，记下你的点击、长按和滑动（单指），并把每一步同步发给下面的应用；复现按原节奏执行，重复次数设为 ∞ 会一直循环到手动停止。"
+                    android:text="点录制/复现会先退到后台、5 秒后开始，请在这 5 秒内切到要操作的界面；5 秒内回到本页即取消。也可以在目标应用里点悬浮球 → 面板里的「● 录制操作 / ▶ 复现」立即开始。录制时全屏铺一层透明触摸板，记下你的点击、长按和滑动（单指），并把每一步同步发给下面的应用；复现按录下的节奏执行，播放倍率 0.5×～5× 会同时缩放每步时长与步间隔；重复次数设为 ∞ 会一直循环到手动停止，倍率与次数都可在复现中调整（下一轮生效）。"
                     android:textColor="@color/text_faint"
                     android:textSize="10sp" />
             </LinearLayout>

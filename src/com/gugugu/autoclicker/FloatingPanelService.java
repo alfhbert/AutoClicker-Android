@@ -202,6 +202,8 @@ public class FloatingPanelService extends Service {
     private final ArrayList<RecordedGesture> recorded = new ArrayList<>();
     private RecordedScript script;
     private int repeat = 1;
+    /** 复现倍率（百分比，100 = 1×）。 */
+    private int speed = ClickLogic.SPEED_DEFAULT;
     /** 录制时把每一步透传给下面应用的手势还在路上（触摸板此刻为不拦截）。 */
     private boolean passPending;
     private int passToken;
@@ -213,10 +215,14 @@ public class FloatingPanelService extends Service {
     private int replaySeq;
     private int replayIndex;
     private int replayLoop;
+    /** 本轮复现正在用的倍率：每轮开始时重读配置（复现中改倍率下一轮生效）。 */
+    private int replaySpeed = ClickLogic.SPEED_DEFAULT;
     private RecordedScript replayScript;
     private TextView btnRecord;
     private TextView btnReplay;
     private TextView tvRecordInfo;
+    private TextView btnRepeatCycle;
+    private TextView btnSpeedCycle;
 
     private View ballView;
     private View crossView;
@@ -376,6 +382,7 @@ public class FloatingPanelService extends Service {
         touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
         script = AppConfig.getRecordScript(this);
         repeat = AppConfig.getRecordRepeat(this);
+        speed = AppConfig.getRecordSpeed(this);
         measureScreen();
 
         if (!Settings.canDrawOverlays(this)) {
@@ -790,6 +797,8 @@ public class FloatingPanelService extends Service {
         btnRecord = null;
         btnReplay = null;
         tvRecordInfo = null;
+        btnRepeatCycle = null;
+        btnSpeedCycle = null;
         handler.removeCallbacks(rateTask);
     }
 
@@ -836,8 +845,13 @@ public class FloatingPanelService extends Service {
             }
         });
         tvRecordInfo.setOnClickListener(v -> cycleRepeat());
+        btnRepeatCycle = panelView.findViewById(R.id.btn_repeat_cycle);
+        btnSpeedCycle = panelView.findViewById(R.id.btn_speed_cycle);
+        btnRepeatCycle.setOnClickListener(v -> cycleRepeat());
+        btnSpeedCycle.setOnClickListener(v -> cycleSpeed());
         script = AppConfig.getRecordScript(this);
         repeat = AppConfig.getRecordRepeat(this);
+        speed = AppConfig.getRecordSpeed(this);
         updateRecordLabels();
 
         chartMini.setTrace(trace);
@@ -1433,7 +1447,15 @@ public class FloatingPanelService extends Service {
         repeat = ClickLogic.stepRepeat(AppConfig.getRecordRepeat(this), 1);
         AppConfig.setRecordRepeat(this, repeat);
         updateRecordLabels();
-        toast("复现重复次数：" + ClickLogic.formatRepeat(repeat));
+        toast("复现次数：" + ClickLogic.formatRepeat(repeat));
+    }
+
+    /** 面板的复现倍率：点一下切换一档（0.5× → 1× → 1.5× → 2× → 3× → 5× → 0.5×）。 */
+    private void cycleSpeed() {
+        speed = ClickLogic.stepSpeed(AppConfig.getRecordSpeed(this), 1);
+        AppConfig.setRecordSpeed(this, speed);
+        updateRecordLabels();
+        toast("复现倍率：" + ClickLogic.formatSpeed(speed));
     }
 
     private void updateRecordLabels() {
@@ -1456,19 +1478,28 @@ public class FloatingPanelService extends Service {
                 btnReplay.setTextColor(has ? COL_OK : COL_FAINT);
             }
         }
+        int cfgRepeat = AppConfig.getRecordRepeat(this);
+        int cfgSpeed = AppConfig.getRecordSpeed(this);
+        if (btnRepeatCycle != null) {
+            btnRepeatCycle.setText("次数 " + ClickLogic.formatRepeat(cfgRepeat));
+        }
+        if (btnSpeedCycle != null) {
+            btnSpeedCycle.setText("倍率 " + ClickLogic.formatSpeed(cfgSpeed));
+        }
         if (tvRecordInfo != null) {
             String info;
             if (recording) {
                 info = "录制中 · 已录 " + recorded.size() + " 步";
             } else if (replaying && replayScript != null) {
-                int rounds = AppConfig.getRecordRepeat(this);
                 int total = replayScript.count();
                 info = "复现中 " + (replayLoop + 1)
-                        + (rounds > 0 ? "/" + rounds : "/∞")
-                        + " 轮 · 第 " + Math.min(replayIndex + 1, total) + "/" + total + " 步";
+                        + (cfgRepeat > 0 ? "/" + cfgRepeat : "/∞")
+                        + " 轮 · 第 " + Math.min(replayIndex + 1, total) + "/" + total + " 步"
+                        + " · " + ClickLogic.formatSpeed(replaySpeed);
             } else if (script != null && script.count() > 0) {
                 info = "已录 " + script.summary() + " · "
-                        + ClickLogic.formatRepeat(AppConfig.getRecordRepeat(this));
+                        + ClickLogic.formatRepeat(cfgRepeat) + " · "
+                        + ClickLogic.formatSpeed(cfgSpeed);
             } else {
                 info = "未录制 · 点「● 录制操作」开始";
             }
@@ -1520,6 +1551,7 @@ public class FloatingPanelService extends Service {
         recording = true;
         script = AppConfig.getRecordScript(this);
         repeat = AppConfig.getRecordRepeat(this);
+        speed = AppConfig.getRecordSpeed(this);
         if (!addRecordOverlay()) {
             recording = false;
             boolean reopen = reopenPanelAfterRecord;
@@ -1745,6 +1777,7 @@ public class FloatingPanelService extends Service {
             } else {
                 script = new RecordedScript(screenW, screenH, new ArrayList<>(recorded));
                 repeat = AppConfig.getRecordRepeat(this);
+                speed = AppConfig.getRecordSpeed(this);
                 AppConfig.setRecordScript(this, script);
                 EventLog.add("录制完成", script.summary());
                 toast("已录制 " + script.summary());
@@ -1786,11 +1819,13 @@ public class FloatingPanelService extends Service {
             stopClicking();
         }
         repeat = AppConfig.getRecordRepeat(this);
+        speed = AppConfig.getRecordSpeed(this);
         replaying = true;
         awaitingReplay = false;
         replaySeq++;
         replayIndex = 0;
         replayLoop = 0;
+        replaySpeed = speed;
         replayScript = script;
         if (panelAdded) {
             hidePanel();
@@ -1801,8 +1836,10 @@ public class FloatingPanelService extends Service {
         updateCrossFlags();
         updateBallForState();
         updateRecordLabels();
-        EventLog.add("复现开始", replayScript.summary() + " · 重复 " + ClickLogic.formatRepeat(repeat));
-        toast("开始复现：" + replayScript.summary() + " · 重复 " + ClickLogic.formatRepeat(repeat));
+        EventLog.add("复现开始", replayScript.summary() + " · 重复 " + ClickLogic.formatRepeat(repeat)
+                + " · 倍率 " + ClickLogic.formatSpeed(replaySpeed));
+        toast("开始复现：" + replayScript.summary() + " · " + ClickLogic.formatRepeat(repeat)
+                + " · " + ClickLogic.formatSpeed(replaySpeed));
         scheduleReplayStep(0L);
     }
 
@@ -1835,7 +1872,8 @@ public class FloatingPanelService extends Service {
         awaitingReplay = true;
         float[] xs = replayScript.mappedXs(g, screenW);
         float[] ys = replayScript.mappedYs(g, screenH);
-        boolean ok = svc.gesturePath(xs, ys, g.durationMs, new Runnable() {
+        final int playDurationMs = ClickLogic.scaleDuration(g.durationMs, replaySpeed);
+        boolean ok = svc.gesturePath(xs, ys, playDurationMs, new Runnable() {
             @Override
             public void run() {
                 onReplayGestureDone(token);
@@ -1847,7 +1885,7 @@ public class FloatingPanelService extends Service {
             return;
         }
         handler.removeCallbacks(replayWatchdogTask);
-        handler.postDelayed(replayWatchdogTask, g.durationMs + GESTURE_TIMEOUT_EXTRA_MS);
+        handler.postDelayed(replayWatchdogTask, playDurationMs + GESTURE_TIMEOUT_EXTRA_MS);
         updateRecordLabels();
     }
 
@@ -1860,20 +1898,21 @@ public class FloatingPanelService extends Service {
         int n = replayScript.count();
         replayIndex++;
         if (replayIndex < n) {
-            // 下一条按录下来的间隔排：按下时刻差 - 当前条时长
-            scheduleReplayStep(replayScript.gapAfter(replayIndex - 1));
+            // 下一条按录下来的间隔排：按下时刻差 - 当前条时长；再按倍率缩放
+            scheduleReplayStep(ClickLogic.scaleGap(replayScript.gapAfter(replayIndex - 1), replaySpeed));
             updateRecordLabels();
             return;
         }
-        // 一轮走完
+        // 一轮走完：重读次数与倍率（复现中改档，下一轮生效）
         replayLoop++;
         repeat = AppConfig.getRecordRepeat(this);
+        replaySpeed = AppConfig.getRecordSpeed(this);
         if (repeat > 0 && replayLoop >= repeat) {
             finishReplay("复现完成：" + repeat + " 轮 · " + n + " 步", true);
             return;
         }
         replayIndex = 0;
-        scheduleReplayStep(REPLAY_LOOP_GAP_MS);
+        scheduleReplayStep(ClickLogic.scaleGap(REPLAY_LOOP_GAP_MS, replaySpeed));
         updateRecordLabels();
     }
 
