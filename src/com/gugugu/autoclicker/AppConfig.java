@@ -21,6 +21,13 @@ public final class AppConfig {
     private static final String K_RECORD_SCRIPT = "record_script";
     private static final String K_RECORD_REPEAT = "record_repeat";
     private static final String K_RECORD_SPEED = "record_speed";
+    private static final String K_RUN_MODE = "run_mode";
+    private static final String K_RATE_COLLAPSED = "rate_collapsed";
+
+    /** 模式：连点（悬浮准星连点） */
+    public static final int MODE_CLICK = 0;
+    /** 模式：录制（录一段操作，按次数/倍率复现） */
+    public static final int MODE_RECORD = 1;
 
     private AppConfig() {
     }
@@ -182,6 +189,24 @@ public final class AppConfig {
 
     public static void setRecordSpeed(Context c, int v) {
         sp(c).edit().putInt(K_RECORD_SPEED, ClickLogic.clampSpeed(v)).apply();
+    }
+
+    /** 当前模式：MODE_CLICK（连点模式）或 MODE_RECORD（录制模式），默认连点模式。 */
+    public static int getRunMode(Context c) {
+        return sp(c).getInt(K_RUN_MODE, MODE_CLICK) == MODE_RECORD ? MODE_RECORD : MODE_CLICK;
+    }
+
+    public static void setRunMode(Context c, int mode) {
+        sp(c).edit().putInt(K_RUN_MODE, mode == MODE_RECORD ? MODE_RECORD : MODE_CLICK).apply();
+    }
+
+    /** 悬浮面板的「频率」大块是否收起；默认收起（v3.0 起悬浮窗精简，需要看频率时点「频率 ▸」展开）。 */
+    public static boolean isRateCollapsed(Context c) {
+        return sp(c).getBoolean(K_RATE_COLLAPSED, true);
+    }
+
+    public static void setRateCollapsed(Context c, boolean v) {
+        sp(c).edit().putBoolean(K_RATE_COLLAPSED, v).apply();
     }
 
 }

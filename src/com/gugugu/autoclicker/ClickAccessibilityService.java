@@ -151,7 +151,7 @@ public class ClickAccessibilityService extends AccessibilityService {
         }
     }
 
-    /** 同上，坐标不缩放的原样路径（录制时透传用）。 */
+    /** 同上，坐标不缩放的原样路径（按录制坐标原样回放用）。 */
     public boolean gesturePath(int[] xs, int[] ys, long durationMs, final Runnable onDone) {
         if (xs == null || ys == null || xs.length == 0 || xs.length != ys.length) {
             return false;
