@@ -624,28 +624,36 @@ public class SelfTest {
         eq("长按 手势对象800ms", true, new RecordedGesture(0L, 800, new int[]{50}, new int[]{60}).isLongPress());
         eq("长按 手势对象短按不是", false, new RecordedGesture(0L, 120, new int[]{50}, new int[]{60}).isLongPress());
 
-        eq("复现时长 长按800ms@1× 1:1", 800, ClickLogic.replayDuration(800, true, true, 100));
-        eq("复现时长 长按800ms@2×严格减半到400", 400, ClickLogic.replayDuration(800, true, true, 200));
-        eq("复现时长 长按800ms@5×严格到160", 160, ClickLogic.replayDuration(800, true, true, 500));
-        eq("复现时长 长按800ms@0.5×变1600", 1600, ClickLogic.replayDuration(800, true, true, 50));
-        eq("复现时长 抖动长按1000ms@3×缩到333", 333, ClickLogic.replayDuration(1000, true, false, 300));
-        eq("复现时长 长按1200ms@1.5×变800", 800, ClickLogic.replayDuration(1200, true, true, 150));
-        eq("复现时长 长按600ms@1.5×严格到400(不卡500)", 400, ClickLogic.replayDuration(600, true, true, 150));
+        // 长按：按倍率同比例缩放，但有「安全下限」= 系统长按阈值 + 100 ms 余量。
+        // 800 ms 的长按在 2× 下按比例正好 400 ms = 系统阈值：临界抖动 → 第一轮碰巧成、下一轮直接变点击开图。
+        eq("复现时长 长按800ms@1× 1:1", 800, ClickLogic.replayDuration(800, true, true, 100, 400));
+        eq("复现时长 长按1200ms@1.5×同比例800", 800, ClickLogic.replayDuration(1200, true, true, 150, 400));
+        eq("复现时长 长按1200ms@2×同比例600(高于下限仍按比例)", 600, ClickLogic.replayDuration(1200, true, true, 200, 400));
+        eq("复现时长 长按1200ms@3×按比例400→安全下限500", 500, ClickLogic.replayDuration(1200, true, true, 300, 400));
+        eq("复现时长 长按800ms@2×按比例400→安全下限500", 500, ClickLogic.replayDuration(800, true, true, 200, 400));
+        eq("复现时长 长按800ms@5×按比例160→安全下限500", 500, ClickLogic.replayDuration(800, true, true, 500, 400));
+        eq("复现时长 长按2000ms@5×按比例400→安全下限500", 500, ClickLogic.replayDuration(2000, true, true, 500, 400));
+        eq("复现时长 长按800ms@0.5×变1600", 1600, ClickLogic.replayDuration(800, true, true, 50, 400));
+        eq("复现时长 抖动长按1000ms@3×按比例333→安全下限500", 500, ClickLogic.replayDuration(1000, true, false, 300, 400));
+        eq("复现时长 长按阈值500设备 1200ms@2×同比例600", 600, ClickLogic.replayDuration(1200, true, true, 200, 500));
+        eq("复现时长 长按阈值500设备 800ms@2×→安全下限600", 600, ClickLogic.replayDuration(800, true, true, 200, 500));
+        eq("复现时长 长按阈值未知(4参按400估) 800@2×→500", 500, ClickLogic.replayDuration(800, true, true, 200));
+        // 点击 / 滑动没有下限，始终严格同比例
         eq("复现时长 单击60ms@5×严格到12(不保底)", 12, ClickLogic.replayDuration(60, false, true, 500));
         eq("复现时长 单击60ms@2×到30", 30, ClickLogic.replayDuration(60, false, true, 200));
         eq("复现时长 单击20ms@1× 1:1", 20, ClickLogic.replayDuration(20, false, true, 100));
         eq("复现时长 单击100ms@2×变50", 50, ClickLogic.replayDuration(100, false, true, 200));
         eq("复现时长 滑动1000ms@2×变500", 500, ClickLogic.replayDuration(1000, false, false, 200));
         eq("复现时长 滑动100ms@5×变20", 20, ClickLogic.replayDuration(100, false, false, 500));
-        // 整条时间轴同比例：同一条手势在 2× 下的时长 + 间隔 = 录制时的一半（四舍五入 1 ms 内）
-        long recCycle = 800 + 250 + 120;            // 长按 800 + 空档 250 + 点击 120
-        long playCycle = ClickLogic.replayDuration(800, true, true, 200)
+        // 整条时间轴同比例（长按没撞安全下限时）：2× 下的时长 + 间隔 = 录制时的一半
+        long recCycle = 1600 + 250 + 120;           // 长按 1600 + 空档 250 + 点击 120
+        long playCycle = ClickLogic.replayDuration(1600, true, true, 200, 400)
                 + ClickLogic.scaleGap(250, 200)
-                + ClickLogic.replayDuration(120, false, true, 200);
+                + ClickLogic.replayDuration(120, false, true, 200, 400);
         eq("复现时长 200% 整条时间轴严格减半", recCycle / 2, playCycle);
-        long slowCycle = ClickLogic.replayDuration(800, true, true, 50)
+        long slowCycle = ClickLogic.replayDuration(1600, true, true, 50, 400)
                 + ClickLogic.scaleGap(250, 50)
-                + ClickLogic.replayDuration(120, false, true, 50);
+                + ClickLogic.replayDuration(120, false, true, 50, 400);
         eq("复现时长 50% 整条时间轴严格翻倍", recCycle * 2, slowCycle);
 
         // ---- 长按：touchSlop 容差 + 录制状态条/触摸板标签 ----
@@ -657,21 +665,62 @@ public class SelfTest {
         eq("标签 抖动长按", "长按 1.2s", new RecordedGesture(0L, 1200, new int[]{50, 58}, new int[]{60, 62}).kindLabel(24));
 
         // ---- 复现步骤标签（状态行 / 日志用）----
-        eq("复现标签 长按0.8s@1×", "长按 0.8s", ClickLogic.replayStepLabel(800, true, true, 100));
-        eq("复现标签 长按0.8s@2×→0.4s", "长按 0.4s", ClickLogic.replayStepLabel(800, true, true, 200));
-        eq("复现标签 抖动长按1.2s@5×→0.2s", "长按 0.2s", ClickLogic.replayStepLabel(1200, true, false, 500));
-        eq("复现标签 长按0.8s@0.5×拉长", "长按 1.6s", ClickLogic.replayStepLabel(800, true, true, 50));
+        eq("复现标签 长按0.8s@1×", "长按 0.8s", ClickLogic.replayStepLabel(800, true, true, 100, 400));
+        eq("复现标签 长按1.2s@2×同比例→0.6s", "长按 0.6s", ClickLogic.replayStepLabel(1200, true, true, 200, 400));
+        eq("复现标签 长按0.8s@2×撞下限→0.5s带下限", "长按 0.5s(下限)", ClickLogic.replayStepLabel(800, true, true, 200, 400));
+        eq("复现标签 抖动长按1.2s@5×→下限0.5s", "长按 0.5s(下限)", ClickLogic.replayStepLabel(1200, true, false, 500, 400));
+        eq("复现标签 长按阈值500设备 0.8s@2×→下限0.6s", "长按 0.6s(下限)", ClickLogic.replayStepLabel(800, true, true, 200, 500));
+        eq("复现标签 长按0.8s@0.5×拉长", "长按 1.6s", ClickLogic.replayStepLabel(800, true, true, 50, 400));
         eq("复现标签 点击", "点击", ClickLogic.replayStepLabel(60, false, true, 100));
         eq("复现标签 滑动1000ms@2×", "滑动 0.5s", ClickLogic.replayStepLabel(1000, false, false, 200));
+        eq("复现标签 4参默认阈值400 长按800@2×", "长按 0.5s(下限)", ClickLogic.replayStepLabel(800, true, true, 200));
 
-        // ---- 长按被缩到系统长按阈值以下的提示 ----
-        eq("长按提示 0.4s够阈值无提示", "", ClickLogic.longPressShortWarning(400, 400));
-        eq("长按提示 0.5s够阈值无提示", "", ClickLogic.longPressShortWarning(500, 400));
-        eq("长按提示 0.3s短于阈值有提示", true, ClickLogic.longPressShortWarning(300, 400).startsWith("⚠"));
-        eq("长按提示 0.2s短于阈值有提示", true, ClickLogic.longPressShortWarning(200, 0).startsWith("⚠"));
-        eq("长按提示 阈值未知按400估-0.4s够", "", ClickLogic.longPressShortWarning(400, 0));
-        eq("长按提示 文案含实际时长", true, ClickLogic.longPressShortWarning(300, 400).contains("0.3s"));
-        eq("长按提示 文案含阈值", true, ClickLogic.longPressShortWarning(300, 400).contains("0.4s"));
+        // ---- 长按安全下限 / 撞下限说明 ----
+        eq("长按下限 阈值400→500", 500, ClickLogic.longPressSafeMin(400));
+        eq("长按下限 阈值500→600", 600, ClickLogic.longPressSafeMin(500));
+        eq("长按下限 阈值未知按400估→500", 500, ClickLogic.longPressSafeMin(0));
+        eq("长按下限 阈值负数按400估→500", 500, ClickLogic.longPressSafeMin(-1));
+        eq("长按撞下限 800@2×阈值400→是", true, ClickLogic.longPressFloored(800, 200, 400));
+        eq("长按撞下限 1200@2×阈值400→否(600≥500)", false, ClickLogic.longPressFloored(1200, 200, 400));
+        eq("长按撞下限 正好等于下限不算撞 1000@2×=500", false, ClickLogic.longPressFloored(1000, 200, 400));
+        eq("长按撞下限 1×永远不撞", false, ClickLogic.longPressFloored(600, 100, 400));
+        eq("长按保底说明 未撞→空", "", ClickLogic.longPressFloorNote(1200, 200, 400));
+        eq("长按保底说明 撞了→有说明", true, ClickLogic.longPressFloorNote(800, 200, 400).startsWith("长按按安全下限 0.5s"));
+        eq("长按保底说明 含按比例原值0.4s", true, ClickLogic.longPressFloorNote(800, 200, 400).contains("按比例 0.4s"));
+        eq("长按保底说明 含系统阈值", true, ClickLogic.longPressFloorNote(800, 200, 400).contains("0.4s 附近"));
+        eq("长按保底说明 文案提到会变点击", true, ClickLogic.longPressFloorNote(800, 200, 400).contains("会变点击"));
+
+        // ---- 复现指示圆点的文字 / 路径几何 ----
+        eq("圆点字 长按500", "长按 0.5s", ClickLogic.playKindLabel(500, true, true));
+        eq("圆点字 长按800", "长按 0.8s", ClickLogic.playKindLabel(800, true, false));
+        eq("圆点字 点击", "点击", ClickLogic.playKindLabel(12, false, true));
+        eq("圆点字 滑动", "滑动 0.4s", ClickLogic.playKindLabel(400, false, false));
+        float[] cpX = {0f, 30f, 30f};
+        float[] cpY = {0f, 40f, 140f};
+        float[] cpC = CursorPath.cumulative(cpX, cpY);
+        eq("指示路径 累计长3点", 3, cpC.length);
+        eq("指示路径 累计0", 0f, cpC[0]);
+        eq("指示路径 累计1", 50f, cpC[1]);
+        eq("指示路径 累计2", 150f, cpC[2]);
+        eq("指示路径 总长", 150f, CursorPath.totalLength(cpC));
+        float[] cpO = new float[2];
+        CursorPath.pointAt(cpX, cpY, cpC, 0f, cpO);
+        eq("指示路径 t0 x", 0f, cpO[0]);
+        eq("指示路径 t0 y", 0f, cpO[1]);
+        CursorPath.pointAt(cpX, cpY, cpC, 0.5f, cpO);
+        eq("指示路径 t0.5 x", 30f, cpO[0]);
+        eq("指示路径 t0.5 y", 65f, cpO[1]);
+        CursorPath.pointAt(cpX, cpY, cpC, 1f, cpO);
+        eq("指示路径 t1 x", 30f, cpO[0]);
+        eq("指示路径 t1 y", 140f, cpO[1]);
+        CursorPath.pointAt(cpX, cpY, cpC, 2f, cpO);
+        eq("指示路径 超界夹到终点", 140f, cpO[1]);
+        float[] cpZero = CursorPath.cumulative(new float[]{50f}, new float[]{60f});
+        eq("指示路径 单点总长0", 0f, CursorPath.totalLength(cpZero));
+        CursorPath.pointAt(new float[]{50f}, new float[]{60f}, cpZero, 0.7f, cpO);
+        eq("指示路径 单点就是自身x", 50f, cpO[0]);
+        eq("指示路径 单点就是自身y", 60f, cpO[1]);
+        eq("指示路径 空输入→空", 0, CursorPath.cumulative(null, null).length);
 
         // ---- 无障碍滚动事件 → 复现滑动折线 ----
         int[] sw = ClickLogic.scrollSwipePath(0, 0, 400, 800, 0, 300);

@@ -223,6 +223,11 @@ public final class ClickLogic {
     public static final int LONG_PRESS_MIN_MS = 500;
     /** 不知道设备真实长按阈值时（ViewConfiguration.getLongPressTimeout() 拿不到）的估算值。 */
     public static final int LONG_PRESS_TIMEOUT_FALLBACK_MS = 400;
+    /**
+     * 长按复现的安全余量（ms）：按住时长必须 ≥ 系统长按阈值 + 这个余量，目标应用才会稳定把它认成长按。
+     * 正好等于阈值是临界值（DOWN→UP 与长按计时器赛跑），会时灵时不灵（一轮成功、下一轮变点击），所以必须留余量。
+     */
+    public static final int LONG_PRESS_SAFE_MARGIN_MS = 100;
     /** 长按判定允许的最大偏移（px）：按住时的轻微抖动不算移动。 */
     public static final int LONG_PRESS_SLOP_PX = 16;
 
@@ -258,14 +263,52 @@ public final class ClickLogic {
     }
 
     /**
-     * 复现时这一条手势实际按住多久（ms）：整条时间轴<b>严格按倍率同比例缩放</b>，不再设任何「保底」——
-     * 1× 与录制时长 1:1；2× 就是一半；0.5× 就是两倍。长按、点击、滑动一视同仁，
-     * 这样任何倍率下「每步按住多久、步间隔多久」都跟录制时按同一比例对得上（2× 下 0.8 s 的长按就是 0.4 s，
-     * 不会被卡在 0.5 s）。代价是长按缩到系统长按阈值以下时应用不会把它当长按 —— 用 {@link #longPressShortWarning}
-     * 在界面上提示该调低倍率。
+     * 长按复现的安全下限（ms）：系统长按阈值（thresholdMs，<=0 时按 LONG_PRESS_TIMEOUT_FALLBACK_MS 估）+ 安全余量。
+     * 按住时长低于它就必然被目标应用当成普通点击（图片被点开、菜单出不来），正好等于阈值也是临界值会时灵时不灵。
+     */
+    public static int longPressSafeMin(int thresholdMs) {
+        int th = thresholdMs > 0 ? thresholdMs : LONG_PRESS_TIMEOUT_FALLBACK_MS;
+        return th + LONG_PRESS_SAFE_MARGIN_MS;
+    }
+
+    /**
+     * 复现时这一条手势实际按住多久（ms）。整条时间轴按倍率同比例缩放（1× 与录制 1:1；2× 一半；0.5× 两倍），
+     * 唯一例外是<b>长按有物理安全下限</b>：按比例算出来的时长若低于 {@link #longPressSafeMin}（系统长按阈值 + 余量），
+     * 就按安全下限注入 —— 低于它就触发不了长按，会被目标应用当点击。安全下限之上仍严格同比例。
+     * 点击、滑动没有下限，始终严格同比例。
      */
     public static int replayDuration(int durationMs, boolean longPress, boolean singlePoint, int speedPercent) {
-        return scaleDuration(durationMs, speedPercent);
+        return replayDuration(durationMs, longPress, singlePoint, speedPercent, LONG_PRESS_TIMEOUT_FALLBACK_MS);
+    }
+
+    /** 同上，但用设备真实的系统长按阈值（ViewConfiguration.getLongPressTimeout()）。 */
+    public static int replayDuration(int durationMs, boolean longPress, boolean singlePoint, int speedPercent,
+                                     int longPressThresholdMs) {
+        int scaled = scaleDuration(durationMs, speedPercent);
+        if (longPress) {
+            return Math.max(scaled, longPressSafeMin(longPressThresholdMs));
+        }
+        return scaled;
+    }
+
+    /** 这一条长按在倍率 speedPercent 下是否被安全下限抬高了（即按比例算本来会低于安全下限）。 */
+    public static boolean longPressFloored(int durationMs, int speedPercent, int longPressThresholdMs) {
+        return scaleDuration(durationMs, speedPercent) < longPressSafeMin(longPressThresholdMs);
+    }
+
+    /**
+     * 长按被安全下限抬高时给界面/日志的一句说明（没抬高返回空串）：
+     * 「长按按安全下限 0.5s（按比例 0.4s 低于系统阈值 0.4s，会变点击）」。
+     */
+    public static String longPressFloorNote(int durationMs, int speedPercent, int longPressThresholdMs) {
+        int scaled = scaleDuration(durationMs, speedPercent);
+        int floor = longPressSafeMin(longPressThresholdMs);
+        if (scaled >= floor) {
+            return "";
+        }
+        int th = longPressThresholdMs > 0 ? longPressThresholdMs : LONG_PRESS_TIMEOUT_FALLBACK_MS;
+        return String.format(Locale.US, "长按按安全下限 %.1fs（按比例 %.1fs 已到系统长按阈值 %.1fs 附近，会变点击）",
+                floor / 1000.0, scaled / 1000.0, th / 1000.0);
     }
 
     /** 录制补发：刚录下的手势原样注入给下面应用时的按住/滑动时长（与手按住/划动的时长 1:1 原样，不缩放）。 */
@@ -273,29 +316,31 @@ public final class ClickLogic {
         return Math.max(1, durationMs);
     }
 
-    /**
-     * 长按被倍率缩到 playDurationMs 后，短于系统长按阈值（thresholdMs，<=0 时按 LONG_PRESS_TIMEOUT_FALLBACK_MS 估）
-     * 就触发不了长按：返回给界面/日志的一句提示；够长返回空串。
-     */
-    public static String longPressShortWarning(int playDurationMs, int thresholdMs) {
-        int th = thresholdMs > 0 ? thresholdMs : LONG_PRESS_TIMEOUT_FALLBACK_MS;
-        if (playDurationMs >= th) {
-            return "";
-        }
-        return String.format(Locale.US, "⚠ 长按只按了 %.1fs，短于系统长按阈值 %.1fs，多半触发不了",
-                playDurationMs / 1000.0, th / 1000.0);
+    /** 复现步骤标签：「长按 1.2s」/「点击」/「滑动 0.6s」，时长按这一轮实际注入的按住时长算；长按被安全下限抬高时带「(下限)」。 */
+    public static String replayStepLabel(int durationMs, boolean longPress, boolean singlePoint, int speedPercent) {
+        return replayStepLabel(durationMs, longPress, singlePoint, speedPercent, LONG_PRESS_TIMEOUT_FALLBACK_MS);
     }
 
-    /** 复现步骤标签：「长按 1.2s」/「点击」/「滑动 0.6s」，时长按这一轮实际注入的按住时长算。 */
-    public static String replayStepLabel(int durationMs, boolean longPress, boolean singlePoint, int speedPercent) {
-        int play = replayDuration(durationMs, longPress, singlePoint, speedPercent);
+    /** 同上，用设备真实长按阈值算安全下限。 */
+    public static String replayStepLabel(int durationMs, boolean longPress, boolean singlePoint, int speedPercent,
+                                         int longPressThresholdMs) {
+        int play = replayDuration(durationMs, longPress, singlePoint, speedPercent, longPressThresholdMs);
+        String s = playKindLabel(play, longPress, singlePoint);
+        if (longPress && longPressFloored(durationMs, speedPercent, longPressThresholdMs)) {
+            s += "(下限)";
+        }
+        return s;
+    }
+
+    /** 按实际注入的按住时长给「长按 0.5s」/「点击」/「滑动 0.4s」（复现指示圆点旁的字、标签基础）。 */
+    public static String playKindLabel(int playDurationMs, boolean longPress, boolean singlePoint) {
         if (longPress) {
-            return String.format(Locale.US, "长按 %.1fs", play / 1000.0);
+            return String.format(Locale.US, "长按 %.1fs", playDurationMs / 1000.0);
         }
         if (singlePoint) {
             return "点击";
         }
-        return String.format(Locale.US, "滑动 %.1fs", play / 1000.0);
+        return String.format(Locale.US, "滑动 %.1fs", playDurationMs / 1000.0);
     }
 
     /**

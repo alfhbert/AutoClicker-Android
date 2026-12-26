@@ -59,6 +59,8 @@ public class FloatingPanelService extends Service {
 
     /** 一轮复现结束到下一轮开始之间的间隔。 */
     private static final long REPLAY_LOOP_GAP_MS = 300L;
+    /** 轮间间隔的下限（不随倍率再压）：给目标应用一点时间收起菜单 / 完成删除动画，别让下一轮第一步压在转场上。 */
+    private static final long REPLAY_LOOP_MIN_GAP_MS = 300L;
     /** 复现第一步前的缓冲：等录制浮层彻底退场、输入焦点落回目标应用再注入。 */
     private static final long REPLAY_FIRST_DELAY_MS = 180L;
     /** 手势回调兜底超时余量：超过 duration + 这个值还没回调就当作完成，避免调度卡死。 */
@@ -148,14 +150,8 @@ public class FloatingPanelService extends Service {
         int idx = Math.max(0, Math.min(replayIndex, replayScript.count() - 1));
         RecordedGesture g = replayScript.gestureAt(idx);
         boolean longPress = g.isLongPress(touchSlop);
-        String label = ClickLogic.replayStepLabel(g.durationMs, longPress, g.isTap(), replaySpeed);
-        if (longPress) {
-            int play = ClickLogic.replayDuration(g.durationMs, true, g.isTap(), replaySpeed);
-            if (!ClickLogic.longPressShortWarning(play, ViewConfiguration.getLongPressTimeout()).isEmpty()) {
-                label += " ⚠ 低于系统长按阈值";
-            }
-        }
-        return label;
+        return ClickLogic.replayStepLabel(g.durationMs, longPress, g.isTap(), replaySpeed,
+                ViewConfiguration.getLongPressTimeout());
     }
 
     /** 由主界面或通知栏触发：关闭整个悬浮窗服务（球、准星、面板一起消失）。 */
@@ -332,6 +328,9 @@ public class FloatingPanelService extends Service {
     private WindowManager.LayoutParams ballLp;
     private WindowManager.LayoutParams crossLp;
     private WindowManager.LayoutParams panelLp;
+    /** 复现指示层：全屏不可触摸，在每一步落点画圆点（点击涟漪 / 长按进度环 / 滑动轨迹 + 点）。 */
+    private ReplayCursorView replayCursor;
+    private WindowManager.LayoutParams cursorLp;
 
     private boolean running;
     private boolean panelAdded;
@@ -605,12 +604,15 @@ public class FloatingPanelService extends Service {
         removeSafely(panelView);
         removeSafely(crossView);
         removeSafely(ballView);
+        removeSafely(replayCursor);
         recordView = null;
         recordBarText = null;
         recordLp = null;
         panelView = null;
         crossView = null;
         ballView = null;
+        replayCursor = null;
+        cursorLp = null;
         panelAdded = false;
         super.onDestroy();
     }
@@ -703,6 +705,20 @@ public class FloatingPanelService extends Service {
         crossView.setOnTouchListener(new DragListener(crossView, crossLp, false));
         addSafely(crossView, crossLp);
         updateCrossFlags();
+        applyCrosshairVisibility();
+    }
+
+    /**
+     * 连点模式的点击靶子（准星）只在连点模式显示：录制模式下（含录制中）整屏是录制触摸板，
+     * 不显示连点用的靶子，避免和录制画面混在一起。
+     */
+    private void applyCrosshairVisibility() {
+        if (crossView == null) {
+            return;
+        }
+        // 读本机配置而不是内存里的 mode：首页切模式只写配置，不重建面板时内存里的 mode 会滞后
+        boolean hide = AppConfig.getRunMode(this) == AppConfig.MODE_RECORD || recording;
+        crossView.setVisibility(hide ? View.GONE : View.VISIBLE);
     }
 
     private void updateCrossFlags() {
@@ -1233,6 +1249,7 @@ public class FloatingPanelService extends Service {
         gestureSeq++;
         count = 0;
         lastUiUpdate = 0;
+        applyCrosshairVisibility();
         // 校准用最小目标间隔：跑同一套引擎，只是把"目标"设成能榨出的最快节奏
         pacing.setTarget(calibrating ? ClickLogic.INTERVAL_MIN : interval);
         pacing.setStableMode(AppConfig.getStableMode(this));
@@ -1619,6 +1636,7 @@ public class FloatingPanelService extends Service {
         if (recordArea != null) {
             recordArea.setVisibility(rec ? View.VISIBLE : View.GONE);
         }
+        applyCrosshairVisibility();
         updateRecordLabels();
         applyToggleStyle();
     }
@@ -1789,6 +1807,7 @@ public class FloatingPanelService extends Service {
             // 录制时整屏是触摸板，球压在板下面也点不到：先收起，结束录制再放回来
             ballView.setVisibility(View.GONE);
         }
+        applyCrosshairVisibility();
         updateCrossFlags();
         updateBallForState();
         updateRecordLabels();
@@ -2094,6 +2113,7 @@ public class FloatingPanelService extends Service {
         }
         recorded.clear();
         updateCrossFlags();
+        applyCrosshairVisibility();
         updateBallForState();
         updateRecordLabels();
         applyToggleStyle();
@@ -2139,6 +2159,7 @@ public class FloatingPanelService extends Service {
         if (panelAdded) {
             hidePanel();
         }
+        addReplayCursor();
         if (crosshair != null) {
             crosshair.setRunning(true);
         }
@@ -2146,9 +2167,10 @@ public class FloatingPanelService extends Service {
         updateBallForState();
         updateRecordLabels();
         applyToggleStyle();
-        String lpWarn = longPressTooShortAt(replaySpeed)
-                ? " · ⚠ 长按被缩到低于系统长按阈值（" + ViewConfiguration.getLongPressTimeout()
-                + " ms），可能触发不了，调低倍率可保住" : "";
+        String lpWarn = longPressFlooredAt(replaySpeed)
+                ? " · 长按按安全下限 " + ClickLogic.longPressSafeMin(ViewConfiguration.getLongPressTimeout())
+                + " ms（系统长按阈值 " + ViewConfiguration.getLongPressTimeout() + " ms + 余量 "
+                + ClickLogic.LONG_PRESS_SAFE_MARGIN_MS + " ms，低于它必变点击）" : "";
         EventLog.add("复现开始", replayScript.summary() + " · 重复 " + ClickLogic.formatRepeat(repeat)
                 + " · 倍率 " + ClickLogic.formatSpeed(replaySpeed) + lpWarn);
         toast("开始复现：" + replayScript.summary() + " · " + ClickLogic.formatRepeat(repeat)
@@ -2196,9 +2218,11 @@ public class FloatingPanelService extends Service {
             xs = replayScript.mappedXs(g, screenW);
             ys = replayScript.mappedYs(g, screenH);
         }
-        // 整条时间轴严格同比例缩放（无保底）：长按/点击/滑动都按倍率缩，1× 与录制 1:1；长按缩到系统长按阈值以下会在状态行/日志标 ⚠
+        // 整条时间轴按倍率同比例缩放；唯一例外是长按有「安全下限」= 系统长按阈值 + 100 ms 余量
+        // （按比例缩到阈值附近/以下时，目标应用会把长按当点击：图片被点开、二级菜单不出来）
+        final int lpThresholdMs = ViewConfiguration.getLongPressTimeout();
         final int playDurationMs = ClickLogic.replayDuration(
-                g.durationMs, longPress, g.isTap(), replaySpeed);
+                g.durationMs, longPress, g.isTap(), replaySpeed, lpThresholdMs);
         boolean ok = svc.gesturePath(xs, ys, playDurationMs, new Runnable() {
             @Override
             public void run() {
@@ -2222,14 +2246,21 @@ public class FloatingPanelService extends Service {
         replayDispatchRetries = 0;
         handler.removeCallbacks(replayWatchdogTask);
         handler.postDelayed(replayWatchdogTask, playDurationMs + GESTURE_TIMEOUT_EXTRA_MS);
+        if (replayCursor != null) {
+            // 屏幕指示：这一步落在哪、是什么操作（点击涟漪 / 长按进度环 / 滑动轨迹），按住时长按实际注入的算
+            int kind = longPress ? ReplayCursorView.KIND_LONG_PRESS
+                    : (g.isTap() ? ReplayCursorView.KIND_TAP : ReplayCursorView.KIND_SWIPE);
+            replayCursor.showStep(kind, ClickLogic.playKindLabel(playDurationMs, longPress, g.isTap()),
+                    xs, ys, playDurationMs);
+        }
         // 逐步落日志：每一轮每一步实际注入的是什么形式、按住多久、落在哪，导出日志可查
-        String stepWarn = longPress
-                ? ClickLogic.longPressShortWarning(playDurationMs, ViewConfiguration.getLongPressTimeout()) : "";
+        String stepNote = longPress
+                ? ClickLogic.longPressFloorNote(g.durationMs, replaySpeed, lpThresholdMs) : "";
         EventLog.add("复现步骤", "第 " + (replayLoop + 1) + (repeat > 0 ? "/" + repeat : "/∞") + " 轮"
                 + " · 第 " + (replayIndex + 1) + "/" + n + " 步 · "
-                + ClickLogic.replayStepLabel(g.durationMs, longPress, g.isTap(), replaySpeed)
-                + " · (" + Math.round(xs[0]) + "," + Math.round(ys[0]) + ")"
-                + (stepWarn.isEmpty() ? "" : " · " + stepWarn));
+                + ClickLogic.replayStepLabel(g.durationMs, longPress, g.isTap(), replaySpeed, lpThresholdMs)
+                + " · 按住 " + playDurationMs + " ms · (" + Math.round(xs[0]) + "," + Math.round(ys[0]) + ")"
+                + (stepNote.isEmpty() ? "" : " · " + stepNote));
         updateRecordLabels();
     }
 
@@ -2256,12 +2287,13 @@ public class FloatingPanelService extends Service {
             return;
         }
         replayIndex = 0;
-        scheduleReplayStep(ClickLogic.scaleGap(REPLAY_LOOP_GAP_MS, replaySpeed));
+        scheduleReplayStep(Math.max(ClickLogic.scaleGap(REPLAY_LOOP_GAP_MS, replaySpeed),
+                REPLAY_LOOP_MIN_GAP_MS));
         updateRecordLabels();
     }
 
-    /** 按这个倍率播，脚本里的长按有没有哪一步会被缩到系统长按阈值以下（那样应用不会把它当长按）。 */
-    private boolean longPressTooShortAt(int speedPercent) {
+    /** 按这个倍率播，脚本里的长按有没有哪一步会撞到安全下限（按比例算低于 系统阈值 + 余量，会被抬到安全下限）。 */
+    private boolean longPressFlooredAt(int speedPercent) {
         if (replayScript == null) {
             return false;
         }
@@ -2271,11 +2303,51 @@ public class FloatingPanelService extends Service {
             if (!g.isLongPress(touchSlop)) {
                 continue;
             }
-            if (ClickLogic.replayDuration(g.durationMs, true, g.isTap(), speedPercent) < th) {
+            if (ClickLogic.longPressFloored(g.durationMs, speedPercent, th)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** 复现指示层：全屏、不接收触摸，只在每一步落点画圆点 + 这一步是什么。 */
+    private void addReplayCursor() {
+        if (replayCursor != null) {
+            return;
+        }
+        ReplayCursorView v = new ReplayCursorView(this);
+        WindowManager.LayoutParams lp = baseParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        if (Build.VERSION.SDK_INT >= 28) {
+            lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            lp.setFitInsetsTypes(0);
+        }
+        lp.x = 0;
+        lp.y = 0;
+        try {
+            wm.addView(v, lp);
+            replayCursor = v;
+            cursorLp = lp;
+        } catch (Throwable t) {
+            replayCursor = null;
+            cursorLp = null;
+        }
+    }
+
+    private void removeReplayCursor() {
+        if (replayCursor == null) {
+            return;
+        }
+        replayCursor.clear();
+        removeSafely(replayCursor);
+        replayCursor = null;
+        cursorLp = null;
     }
 
     private void finishReplay(String message, boolean completed) {
@@ -2287,6 +2359,7 @@ public class FloatingPanelService extends Service {
         replayWaitToken = -1;
         handler.removeCallbacks(replayTask);
         handler.removeCallbacks(replayWatchdogTask);
+        removeReplayCursor();
         if (crosshair != null) {
             crosshair.setRunning(false);
         }
