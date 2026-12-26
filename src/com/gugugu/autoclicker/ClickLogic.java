@@ -229,13 +229,22 @@ public final class ClickLogic {
      * 长按必须保持按住时长，按倍率把它缩短后目标应用不会再把它当成长按。
      */
     public static boolean isLongPress(int durationMs, int[] xs, int[] ys) {
+        return isLongPress(durationMs, xs, ys, LONG_PRESS_SLOP_PX);
+    }
+
+    /**
+     * 同上，但用调用方给的偏移容差 slopPx：回放时传设备真实的 touch slop——
+     * 只要按住期间手指没超过它，目标应用就不会把这次按住当滑动，长按一定会触发。
+     */
+    public static boolean isLongPress(int durationMs, int[] xs, int[] ys, int slopPx) {
         if (durationMs < LONG_PRESS_MIN_MS || xs == null || ys == null
                 || xs.length == 0 || xs.length != ys.length) {
             return false;
         }
         int x0 = xs[0];
         int y0 = ys[0];
-        long slopSq = (long) LONG_PRESS_SLOP_PX * LONG_PRESS_SLOP_PX;
+        long slop = Math.max(1, slopPx);
+        long slopSq = slop * slop;
         for (int i = 1; i < xs.length; i++) {
             long dx = xs[i] - x0;
             long dy = ys[i] - y0;

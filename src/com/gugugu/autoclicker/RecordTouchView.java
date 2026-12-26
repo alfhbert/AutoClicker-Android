@@ -6,6 +6,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 
 import java.util.List;
 
@@ -38,6 +39,12 @@ public class RecordTouchView extends View {
     private final float[] pts = new float[128 * 2];
     private int ptCount;
     private boolean multi;
+    private long downT;
+    private float downX;
+    private float downY;
+    private float lastX;
+    private float lastY;
+    private boolean movedBeyondSlop;
 
     private List<RecordedGesture> history;
     private Listener listener;
@@ -86,6 +93,12 @@ public class RecordTouchView extends View {
             case MotionEvent.ACTION_DOWN:
                 multi = false;
                 ptCount = 0;
+                downT = t;
+                downX = x;
+                downY = y;
+                lastX = x;
+                lastY = y;
+                movedBeyondSlop = false;
                 addTrailPt(x, y);
                 if (listener != null) {
                     listener.onDown(x, y, t);
@@ -95,6 +108,14 @@ public class RecordTouchView extends View {
             case MotionEvent.ACTION_MOVE:
                 if (multi) {
                     return true;
+                }
+                lastX = x;
+                lastY = y;
+                float mdx = x - downX;
+                float mdy = y - downY;
+                int slop = slopPx();
+                if (mdx * mdx + mdy * mdy > (float) slop * slop) {
+                    movedBeyondSlop = true;
                 }
                 addTrailPt(x, y);
                 if (listener != null) {
@@ -127,7 +148,12 @@ public class RecordTouchView extends View {
                 multi = false;
                 ptCount = 0;
                 if (listener != null) {
-                    listener.onCancel();
+                    if (!movedBeyondSlop && (t - downT) >= ClickLogic.LONG_PRESS_MIN_MS) {
+                        // 系统在长按中途取消了触摸流（弹窗/手势接管等）：手指确实按住不动够久，仍记成一条长按，别丢步
+                        listener.onUp(lastX, lastY, t);
+                    } else {
+                        listener.onCancel();
+                    }
                 }
                 invalidate();
                 return true;
@@ -164,8 +190,24 @@ public class RecordTouchView extends View {
         }
     }
 
+    private int slopPx() {
+        return ViewConfiguration.get(getContext()).getScaledTouchSlop();
+    }
+
     private void drawGesture(Canvas canvas, RecordedGesture g, int index, float d) {
         int n = g.pointCount();
+        int slop = slopPx();
+        if (g.isLongPress(slop)) {
+            // 长按：双圈 + 标注按住时长，一眼能和普通点击区分开
+            float x = g.xs[0];
+            float y = g.ys[0];
+            canvas.drawCircle(x, y, 20f * d, fill);
+            canvas.drawCircle(x, y, 20f * d, ring);
+            canvas.drawCircle(x, y, 28f * d, ring);
+            canvas.drawText(String.valueOf(index), x, y + 4f * d, num);
+            canvas.drawText(g.kindLabel(slop), x, y + 46f * d, num);
+            return;
+        }
         if (n == 1) {
             float x = g.xs[0];
             float y = g.ys[0];

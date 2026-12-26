@@ -18,6 +18,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.TextUtils;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.LayoutInflater;
@@ -1789,6 +1790,7 @@ public class FloatingPanelService extends Service {
         recordBarText.setTextSize(12);
         recordBarText.setTypeface(Typeface.DEFAULT_BOLD);
         recordBarText.setSingleLine(true);
+        recordBarText.setEllipsize(TextUtils.TruncateAt.END);
         recordBarText.setText("● 录制中 · 0 步");
         bar.addView(recordBarText, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -1863,7 +1865,8 @@ public class FloatingPanelService extends Service {
         }
         recorded.add(g);
         if (recordBarText != null) {
-            recordBarText.setText("● 录制中 · " + recorded.size() + " 步");
+            // 把刚录下的这一步是什么（点击 / 滑动 / 长按 0.8s）直接写在状态条上，长按有没有录进去一眼可见
+            recordBarText.setText("● 录制中 · " + recorded.size() + " 步 · " + g.kindLabel(touchSlop));
         }
         updateRecordLabels();
     }
@@ -1998,11 +2001,21 @@ public class FloatingPanelService extends Service {
         final int token = ++replaySeq;
         replayWaitToken = token;
         awaitingReplay = true;
-        float[] xs = replayScript.mappedXs(g, screenW);
-        float[] ys = replayScript.mappedYs(g, screenH);
+        // 长按按设备 touch slop 判定（按住时手指的轻微抖动不算移动）
+        boolean longPress = g.isLongPress(touchSlop);
+        float[] xs;
+        float[] ys;
+        if (longPress) {
+            // 长按按「按住不动」回放：只保留按下位置与按住时长，丢掉录制时手指的轻微抖动，避免目标应用把抖动当成滑动而取消长按
+            xs = new float[]{replayScript.mapX(g.xs[0], screenW)};
+            ys = new float[]{replayScript.mapY(g.ys[0], screenH)};
+        } else {
+            xs = replayScript.mappedXs(g, screenW);
+            ys = replayScript.mappedYs(g, screenH);
+        }
         // 长按保持录制时的按住时长（按倍率缩短后就不再是长按）；单击保底 36 ms；其余按倍率缩放
         final int playDurationMs = ClickLogic.replayDuration(
-                g.durationMs, g.isLongPress(), g.isTap(), replaySpeed);
+                g.durationMs, longPress, g.isTap(), replaySpeed);
         boolean ok = svc.gesturePath(xs, ys, playDurationMs, new Runnable() {
             @Override
             public void run() {

@@ -678,6 +678,14 @@ public class SelfTest {
         eq("复现时长 滑动1000ms@2×变500", 500, ClickLogic.replayDuration(1000, false, false, 200));
         eq("复现时长 滑动100ms@5×变20", 20, ClickLogic.replayDuration(100, false, false, 500));
 
+        // ---- 长按：touchSlop 容差 + 录制状态条/触摸板标签 ----
+        eq("长按 touchSlop24下17px仍算长按", true, ClickLogic.isLongPress(900, new int[]{100, 117}, new int[]{200, 200}, 24));
+        eq("长按 touchSlop24下25px不算", false, ClickLogic.isLongPress(900, new int[]{100, 125}, new int[]{200, 200}, 24));
+        eq("标签 长按0.8s", "长按 0.8s", new RecordedGesture(0L, 800, new int[]{50}, new int[]{60}).kindLabel(24));
+        eq("标签 点击", "点击", new RecordedGesture(0L, 100, new int[]{50}, new int[]{60}).kindLabel(24));
+        eq("标签 滑动", "滑动", new RecordedGesture(0L, 400, new int[]{50, 90}, new int[]{60, 60}).kindLabel(24));
+        eq("标签 抖动长按", "长按 1.2s", new RecordedGesture(0L, 1200, new int[]{50, 58}, new int[]{60, 62}).kindLabel(24));
+
         System.out.println();
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");
         if (failed > 0) {
