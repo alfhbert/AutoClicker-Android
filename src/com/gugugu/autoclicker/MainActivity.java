@@ -456,7 +456,7 @@ public class MainActivity extends Activity {
         } else if (recMode) {
             if (recording) {
                 tvRecordState.setTextColor(COLOR_WARN);
-                tvRecordState.setText("录制中 · 已录 " + (svc == null ? 0 : svc.recordedStepsForUi())
+                tvRecordState.setText("录制中（不拦触摸，直接操作）· 已录 " + (svc == null ? 0 : svc.recordedStepsForUi())
                         + " 步 · 点屏幕顶部「完成并复现」结束并开始复现");
             } else if (replaying) {
                 tvRecordState.setTextColor(COLOR_OK);
@@ -653,7 +653,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Throwable t) {
-            return "3.0.4";
+            return "3.1.0";
         }
     }
 

@@ -27,6 +27,8 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -63,8 +65,12 @@ public class FloatingPanelService extends Service {
     private static final long REPLAY_FIRST_DELAY_MS = 180L;
     /** 手势回调兜底超时余量：超过 duration + 这个值还没回调就当作完成，避免调度卡死。 */
     private static final long GESTURE_TIMEOUT_EXTRA_MS = 800L;
-    /** 录制透传：先把触摸板设成 FLAG_NOT_TOUCHABLE，等窗口标志生效（约 5 帧）再注入，避免注入的手势又打回触摸板自己。 */
-    private static final long PASS_THROUGH_DELAY_MS = 80L;
+    /** 无障碍事件录制：一次点击记 60 ms 按下（复现单击按倍率缩放，保底 36 ms）。 */
+    private static final int UI_CLICK_MS = 60;
+    /** 无障碍事件录制：长按统一记 0.8 s（复现时按住时长不随倍率缩短）。 */
+    private static final int UI_LONG_PRESS_MS = 800;
+    /** 连续滚动事件间隔小于它就并成同一次滑动。 */
+    private static final long SCROLL_MERGE_GAP_MS = 260L;
 
     private static final int BALL_DP = 52;
     private static final int CROSS_DP = 56;
@@ -233,15 +239,33 @@ public class FloatingPanelService extends Service {
 
     // ---- 录制 / 复现
     private boolean recording;
-    /** 录制透传进行中：刚录下的手势正在注入给下面应用（触摸板暂时不可触摸，注入完恢复）。 */
-    private boolean passPending;
-    private int passToken;
     private View recordView;
-    private RecordTouchView recordSurface;
     private TextView recordBarText;
     private WindowManager.LayoutParams recordLp;
-    private final RecordingSession recordSession = new RecordingSession();
     private final ArrayList<RecordedGesture> recorded = new ArrayList<>();
+    /** 本次录制开始的时刻（uptimeMillis）：无障碍事件的 eventTime 相对它换算成 startMs。 */
+    private long recordStartedAt;
+    /** 滚动（TYPE_VIEW_SCROLLED）会被合并成一条滑动：攒到安静 SCROLL_MERGE_GAP_MS 再落库。 */
+    private boolean scrollPending;
+    private long scrollStartT;
+    private long scrollEndT;
+    private int scrollDx;
+    private int scrollDy;
+    private int scrollL;
+    private int scrollT;
+    private int scrollR;
+    private int scrollB;
+    private String scrollSig = "";
+    /** 事件没带 scrollDelta 时，用源节点 scrollX/scrollY 的差值来推滚动方向。 */
+    private String lastScrollSig = "";
+    private int lastScrollX;
+    private int lastScrollY;
+    private final Runnable scrollFlushTask = new Runnable() {
+        @Override
+        public void run() {
+            flushPendingScroll();
+        }
+    };
     private RecordedScript script;
     private int repeat = 1;
     /** 复现倍率（百分比，100 = 1×）。 */
@@ -572,7 +596,6 @@ public class FloatingPanelService extends Service {
         removeSafely(crossView);
         removeSafely(ballView);
         recordView = null;
-        recordSurface = null;
         recordBarText = null;
         recordLp = null;
         panelView = null;
@@ -1714,6 +1737,8 @@ public class FloatingPanelService extends Service {
 
     // ---- 录制
 
+    // ---- 录制：无障碍事件录制（不铺触摸板、不拦触摸，手指直接实时操作应用，靠无障碍事件把操作记下来）
+
     private void startRecording() {
         if (recording) {
             return;
@@ -1734,14 +1759,14 @@ public class FloatingPanelService extends Service {
             hidePanel();
         }
         recorded.clear();
-        recordSession.reset();
-        passPending = false;
-        passToken++;
+        scrollPending = false;
+        lastScrollSig = "";
+        recordStartedAt = SystemClock.uptimeMillis();
         recording = true;
         script = AppConfig.getRecordScript(this);
         repeat = AppConfig.getRecordRepeat(this);
         speed = AppConfig.getRecordSpeed(this);
-        if (!addRecordOverlay()) {
+        if (!addRecordBar()) {
             recording = false;
             boolean reopen = reopenPanelAfterRecord;
             reopenPanelAfterRecord = false;
@@ -1754,60 +1779,12 @@ public class FloatingPanelService extends Service {
         updateBallForState();
         updateRecordLabels();
         applyToggleStyle();
-        EventLog.add("录制开始", "全屏触摸板 · 单指点击/长按/滑动，每一步同步透传给下面应用");
-        toast("开始录制：在屏幕上操作，手势会同步透传，直接看下面应用的响应；点顶部「完成并复现」结束");
+        EventLog.add("录制开始", "无障碍事件录制 · 不拦触摸，直接操作应用，点击/长按/滚动实时记步");
+        toast("开始录制：直接操作屏幕（不拦触摸），点顶部「完成并复现」结束");
     }
 
-    /** 铺全屏录制触摸板 + 顶部状态条（状态条自己吃掉触摸，不会录进去）。 */
-    private boolean addRecordOverlay() {
-        final FrameLayout root = new FrameLayout(this);
-
-        recordSurface = new RecordTouchView(this);
-        recordSurface.setHistory(recorded);
-        recordSurface.setListener(new RecordTouchView.Listener() {
-            @Override
-            public void onDown(float x, float y, long t) {
-                if (passPending) {
-                    // 透传期间窗口已设 NOT_TOUCHABLE，正常收不到事件；万一回灌进来直接丢弃，绝不录成新步骤
-                    return;
-                }
-                if (!recordSession.down(x, y, t)) {
-                    // 上一条手势没收到 UP（极少见）：丢掉它重新开始，避免录制卡死
-                    recordSession.cancel();
-                    recordSession.down(x, y, t);
-                }
-            }
-
-            @Override
-            public void onMove(float x, float y, long t) {
-                if (passPending) {
-                    return;
-                }
-                recordSession.move(x, y, t);
-            }
-
-            @Override
-            public void onUp(float x, float y, long t) {
-                if (passPending) {
-                    return;
-                }
-                onRecordedGesture(recordSession.up(x, y, t));
-            }
-
-            @Override
-            public void onCancel() {
-                if (passPending) {
-                    return;
-                }
-                recordSession.cancel();
-                if (recordSurface != null) {
-                    recordSurface.invalidate();
-                }
-            }
-        });
-        root.addView(recordSurface, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
+    /** 录制中只在顶部挂一条悬浮状态条：只占它自己那一小块，其它地方不拦触摸，手指直接实时操作应用。 */
+    private boolean addRecordBar() {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
@@ -1822,8 +1799,10 @@ public class FloatingPanelService extends Service {
         recordBarText.setSingleLine(true);
         recordBarText.setEllipsize(TextUtils.TruncateAt.END);
         recordBarText.setText("● 录制中 · 0 步");
-        bar.addView(recordBarText, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.rightMargin = dp(10);
+        bar.addView(recordBarText, tlp);
 
         TextView btnCancel = new TextView(this);
         btnCancel.setText("取消");
@@ -1853,18 +1832,11 @@ public class FloatingPanelService extends Service {
         dlp.leftMargin = dp(6);
         bar.addView(btnDone, dlp);
 
-        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.gravity = Gravity.TOP;
-        blp.leftMargin = dp(10);
-        blp.rightMargin = dp(10);
-        blp.topMargin = statusBarHeight() + dp(8);
-        root.addView(bar, blp);
-
-        recordView = root;
-        recordLp = baseParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT);
-        // 触摸板必须真的从屏幕 (0,0) 铺到整屏：录下的 getX()/getY() 才能直接当屏幕坐标回放。
+        recordView = bar;
+        recordLp = baseParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        recordLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        recordLp.y = statusBarHeight() + dp(8);
         if (Build.VERSION.SDK_INT >= 28) {
             recordLp.layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
@@ -1873,134 +1845,171 @@ public class FloatingPanelService extends Service {
             recordLp.setFitInsetsTypes(0);
         }
         try {
-            wm.addView(root, recordLp);
+            wm.addView(bar, recordLp);
             return true;
         } catch (Throwable t) {
             recordView = null;
             recordLp = null;
-            recordSurface = null;
             recordBarText = null;
-            toast("录制触摸板添加失败，请检查悬浮窗权限");
+            toast("录制状态条添加失败，请检查悬浮窗权限");
             return false;
         }
     }
 
-    /** 手指抬起：记下一步，并把同一手势原样透传给下面应用，让录制时就能看到真实交互结果。 */
-    private void onRecordedGesture(RecordedGesture g) {
-        if (recordSurface != null) {
-            recordSurface.invalidate();
+    /**
+     * ClickAccessibilityService.onAccessibilityEvent 转进来（主线程）：录制中把用户真实操作留下的
+     * 无障碍事件转成步骤 —— TYPE_VIEW_CLICKED → 点击；TYPE_VIEW_LONG_CLICKED → 长按 0.8s；
+     * TYPE_VIEW_SCROLLED → 滑动（连续滚动事件合并成一条）。取来源控件矩形的中心点作为落点。
+     */
+    public void onAccessibilityEventForRecord(AccessibilityEvent ev) {
+        if (!recording || ev == null) {
+            return;
         }
+        CharSequence pkgCs = ev.getPackageName();
+        String pkg = pkgCs == null ? "" : pkgCs.toString();
+        if (getPackageName().equals(pkg)) {
+            return; // 自己悬浮球 / 状态条 / 面板上的触摸不算
+        }
+        int type = ev.getEventType();
+        if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+            onScrollEvent(ev, pkg);
+            return;
+        }
+        if (type != AccessibilityEvent.TYPE_VIEW_CLICKED
+                && type != AccessibilityEvent.TYPE_VIEW_LONG_CLICKED) {
+            return;
+        }
+        flushPendingScroll();
+        int[] c = sourceCenter(ev);
+        if (c == null) {
+            return;
+        }
+        boolean longPress = type == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED;
+        long t = ev.getEventTime();
+        // 事件时刻不是按下时刻：点击事件在抬手（UP）时发，长按事件在「按下 + 系统长按超时」时发。
+        // 往回推出按下时刻，步间空档才能和录制时的真实节奏 1:1 对上。
+        int dur = longPress ? UI_LONG_PRESS_MS : UI_CLICK_MS;
+        long downAt = longPress ? t - ViewConfiguration.getLongPressTimeout() : t - UI_CLICK_MS;
+        onUiStepRecorded(new RecordedGesture(
+                Math.max(0L, downAt - recordStartedAt), dur,
+                new int[]{c[0]}, new int[]{c[1]}));
+    }
+
+    /** 取无障碍事件来源控件在屏幕上的矩形中心；拿不到（无来源/无窗口内容权限/矩形为空）返回 null。 */
+    private static int[] sourceCenter(AccessibilityEvent ev) {
+        Rect r = sourceRect(ev);
+        if (r == null) {
+            return null;
+        }
+        return new int[]{r.centerX(), r.centerY()};
+    }
+
+    private static Rect sourceRect(AccessibilityEvent ev) {
+        AccessibilityNodeInfo src = ev.getSource();
+        if (src == null) {
+            return null;
+        }
+        Rect r = new Rect();
+        try {
+            src.getBoundsInScreen(r);
+        } finally {
+            try {
+                src.recycle();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (r.width() <= 0 || r.height() <= 0) {
+            return null;
+        }
+        return r;
+    }
+
+    private static String scrollSigKey(String pkg, Rect r) {
+        return pkg + "|" + r.left + "," + r.top + "," + r.right + "," + r.bottom;
+    }
+
+    /**
+     * 滚动事件：同一区域、相邻不到 SCROLL_MERGE_GAP_MS 的一串事件并成一次滑动（一次手指滑动会刷出几十个
+     * TYPE_VIEW_SCROLLED）。滚动量优先用事件自带的 scrollDeltaX/Y，没有就退而用源节点 scrollX/scrollY 差值。
+     */
+    private void onScrollEvent(AccessibilityEvent ev, String pkg) {
+        Rect r = sourceRect(ev);
+        if (r == null) {
+            return;
+        }
+        long t = ev.getEventTime();
+        int dx = ev.getScrollDeltaX();
+        int dy = ev.getScrollDeltaY();
+        String sig = scrollSigKey(pkg, r);
+        if (dx == 0 && dy == 0) {
+            int sx = ev.getScrollX();
+            int sy = ev.getScrollY();
+            if (sig.equals(lastScrollSig)) {
+                dx = sx - lastScrollX;
+                dy = sy - lastScrollY;
+            }
+            lastScrollSig = sig;
+            lastScrollX = sx;
+            lastScrollY = sy;
+        }
+        if (scrollPending && sig.equals(scrollSig) && t - scrollEndT <= SCROLL_MERGE_GAP_MS) {
+            scrollDx += dx;
+            scrollDy += dy;
+            scrollEndT = Math.max(scrollEndT, t);
+        } else {
+            flushPendingScroll();
+            scrollPending = true;
+            scrollStartT = t;
+            scrollEndT = t;
+            scrollDx = dx;
+            scrollDy = dy;
+            scrollL = r.left;
+            scrollT = r.top;
+            scrollR = r.right;
+            scrollB = r.bottom;
+            scrollSig = sig;
+        }
+        handler.removeCallbacks(scrollFlushTask);
+        handler.postDelayed(scrollFlushTask, SCROLL_MERGE_GAP_MS);
+    }
+
+    /** 把攒着的滚动事件落成一条滑动步骤（滚动区域中心、按滚动方向反向生成一条直线滑动）。 */
+    private void flushPendingScroll() {
+        handler.removeCallbacks(scrollFlushTask);
+        if (!scrollPending) {
+            return;
+        }
+        scrollPending = false;
+        if (!recording) {
+            return;
+        }
+        int[] pts = ClickLogic.scrollSwipePath(scrollL, scrollT, scrollR, scrollB, scrollDx, scrollDy);
+        int dur = ClickLogic.scrollSwipeDuration(scrollEndT - scrollStartT);
+        onUiStepRecorded(new RecordedGesture(
+                Math.max(0L, scrollStartT - recordStartedAt), dur,
+                new int[]{pts[0], pts[2]}, new int[]{pts[1], pts[3]}));
+    }
+
+    /** 无障碍事件录到一步（点击/长按/滑动都走这里）：追加并刷新状态条与面板文案。 */
+    private void onUiStepRecorded(RecordedGesture g) {
         if (!recording || g == null) {
             return;
         }
         recorded.add(g);
         updateRecordBar();
         updateRecordLabels();
-        startPassThrough(g);
     }
 
-    /** 状态条：已录步数 + 刚录下的这一步是什么（点击/滑动/长按 0.8s），透传期间显示「透传中…」。 */
+    /** 状态条：已录步数 + 刚录下的这一步是什么（点击 / 滑动 / 长按 0.8s）。 */
     private void updateRecordBar() {
         if (recordBarText == null) {
             return;
         }
         String msg = "● 录制中 · " + recorded.size() + " 步";
-        if (passPending) {
-            msg += " · 透传中…";
-        } else if (!recorded.isEmpty()) {
+        if (!recorded.isEmpty()) {
             msg += " · " + recorded.get(recorded.size() - 1).kindLabel(touchSlop);
         }
         recordBarText.setText(msg);
-    }
-
-    /**
-     * 录制透传：把刚录下的手势原样注入给下面应用（录什么就替你真的操作什么，录制时能看到交互结果）。
-     * 先把整块触摸板设成 FLAG_NOT_TOUCHABLE（否则注入的手势会又打回触摸板自己），
-     * 等窗口标志生效（PASS_THROUGH_DELAY_MS）再 dispatchGesture：
-     * 长按 = 单点按住原时长（丢掉录制抖动），点击 / 滑动 = 原路径原时长（不缩放）；
-     * 注入完成（或兜底超时）后恢复触摸板可触摸。
-     */
-    private void startPassThrough(final RecordedGesture g) {
-        if (ClickAccessibilityService.getInstance() == null) {
-            updateRecordBar();
-            return;
-        }
-        final int token = ++passToken;
-        passPending = true;
-        setRecordOverlayTouchable(false);
-        updateRecordBar();
-        handler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (token != passToken || !recording || !passPending) {
-                    return;
-                }
-                ClickAccessibilityService svc = ClickAccessibilityService.getInstance();
-                if (svc == null) {
-                    endPassThrough(token);
-                    return;
-                }
-                boolean longPress = g.isLongPress(touchSlop);
-                float[] xs;
-                float[] ys;
-                if (longPress) {
-                    // 与复现一致：长按只保留按下位置与按住时长，丢掉录制时手指的轻微抖动
-                    xs = new float[]{g.xs[0]};
-                    ys = new float[]{g.ys[0]};
-                } else {
-                    xs = new float[g.xs.length];
-                    ys = new float[g.ys.length];
-                    for (int i = 0; i < g.xs.length; i++) {
-                        xs[i] = g.xs[i];
-                        ys[i] = g.ys[i];
-                    }
-                }
-                final int dur = ClickLogic.passThroughDuration(g.durationMs, longPress, g.isTap());
-                boolean ok = svc.gesturePath(xs, ys, dur, new Runnable() {
-                    @Override
-                    public void run() {
-                        endPassThrough(token);
-                    }
-                });
-                if (!ok) {
-                    endPassThrough(token);
-                    return;
-                }
-                // 回调没来时的兜底：到点也要恢复触摸板，不能让录制卡在「透传中」
-                handler.postDelayed(new Runnable() {
-                    @Override
-                    public void run() {
-                        endPassThrough(token);
-                    }
-                }, dur + GESTURE_TIMEOUT_EXTRA_MS);
-            }
-        }, PASS_THROUGH_DELAY_MS);
-    }
-
-    private void endPassThrough(int token) {
-        if (token != passToken || !passPending) {
-            return;
-        }
-        passPending = false;
-        if (recording) {
-            setRecordOverlayTouchable(true);
-        }
-        updateRecordBar();
-    }
-
-    private void setRecordOverlayTouchable(boolean touchable) {
-        if (recordLp == null || recordView == null) {
-            return;
-        }
-        if (touchable) {
-            recordLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-        } else {
-            recordLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-        }
-        try {
-            wm.updateViewLayout(recordView, recordLp);
-        } catch (Throwable ignored) {
-        }
     }
 
     /**
@@ -2012,27 +2021,17 @@ public class FloatingPanelService extends Service {
         if (!recording) {
             return false;
         }
+        flushPendingScroll();
         recording = false;
-        passPending = false;
-        passToken++;
-        if (recordView != null && recordLp != null) {
-            // 先让触摸板不拦触摸再摘除：即使输入系统晚一拍才确认窗口消失，注入的手势也会穿透到下面应用
-            try {
-                recordLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-                wm.updateViewLayout(recordView, recordLp);
-            } catch (Throwable ignored) {
-            }
-        }
+        handler.removeCallbacks(scrollFlushTask);
         removeImmediately(recordView);
         recordView = null;
-        recordSurface = null;
         recordBarText = null;
         recordLp = null;
-        recordSession.reset();
         boolean savedNew = false;
         if (save) {
             if (recorded.isEmpty()) {
-                toast("没有录到任何操作，保留原有录制");
+                toast("没有录到任何操作（只有发无障碍事件的控件才录得到），保留原有录制");
             } else {
                 script = new RecordedScript(screenW, screenH, new ArrayList<>(recorded));
                 repeat = AppConfig.getRecordRepeat(this);

@@ -537,53 +537,10 @@ public class SelfTest {
         eq("不限文案", "不限", ClickLogic.formatLimit(0));
         eq("数字文案", "500", ClickLogic.formatLimit(500));
 
-        // ---- 录制 / 复现：RecordingSession（手势累积） ----
-        RecordingSession rs = new RecordingSession();
-        eq("录制 down", true, rs.down(100, 200, 1000));
-        eq("录制 重复down被拒", false, rs.down(100, 200, 1100));
-        rs.move(100, 200, 1010);   // 原地 → 不记点
-        rs.move(101, 200, 1020);   // 1px 抖动 → 不记点
-        rs.move(103, 204, 1040);   // 5px 位移 → 记点
-        RecordedGesture rg1 = rs.up(103, 204, 1100);
-        eq("录制 首条起点0", 0L, rg1.startMs);
-        eq("录制 首条时长100", 100, rg1.durationMs);
-        eq("录制 采样点2个", 2, rg1.pointCount());
-        eq("录制 第二点x", 103, rg1.xs[1]);
-        eq("录制 第二点y", 204, rg1.ys[1]);
-        eq("录制 多点是滑动", false, rg1.isTap());
-
-        // 第二条：隔一段再按，startMs 相对第一条按下时刻
-        eq("录制 第二条down", true, rs.down(500, 600, 2000));
-        RecordedGesture rg2 = rs.up(500, 600, 2060);
-        eq("录制 第二条起点1000", 1000L, rg2.startMs);
-        eq("录制 第二条时长60", 60, rg2.durationMs);
-        eq("录制 单点判定", true, rg2.isTap());
-
-        // 抬手点与最后采样点不同 → 补成路径终点
-        rs.down(0, 0, 3000);
-        rs.move(10, 0, 3010);
-        RecordedGesture rg3 = rs.up(20, 5, 3050);
-        eq("录制 抬手补点", 3, rg3.pointCount());
-        eq("录制 抬手补点x", 20, rg3.xs[2]);
-        eq("录制 抬手补点y", 5, rg3.ys[2]);
-        eq("录制 第三条起点2000", 2000L, rg3.startMs);
-
-        // 取消（多指/系统取消）：丢弃当前手势，不影响已完成的手势
-        rs.down(1, 1, 4000);
-        rs.cancel();
-        eq("录制 取消后up为空", null, rs.up(1, 1, 4050));
-        eq("录制 取消后非active", false, rs.isActive());
-        // 时长非法（抬得比按还早/同一刻）钳到 1 ms
-        rs.down(10, 10, 5000);
-        RecordedGesture rg4 = rs.up(10, 10, 5000);
-        eq("录制 零时长钳到1", 1, rg4.durationMs);
-        eq("录制 第四条起点4000", 4000L, rg4.startMs);
-        // 2px 整好达到采样门槛
-        rs.down(0, 0, 6000);
-        rs.move(2, 0, 6010);
-        eq("录制 2px位移记点", 2, rs.up(2, 0, 6020).pointCount());
-        rs.reset();
-        eq("录制 reset后起点-1", -1L, rs.recordStartAt());
+        // ---- 录制的手势样本（无障碍事件录制产出的就是这种 RecordedGesture） ----
+        RecordedGesture rg1 = new RecordedGesture(0L, 100, new int[]{100, 103}, new int[]{200, 204});
+        RecordedGesture rg2 = new RecordedGesture(1000L, 60, new int[]{500}, new int[]{600});
+        RecordedGesture rg4 = new RecordedGesture(4000L, 1, new int[]{10}, new int[]{10});
 
         // ---- RecordedScript：摘要 / 间隔 / 序列化 / 坐标映射 ----
         RecordedScript sc = new RecordedScript(1080, 2400, java.util.Arrays.asList(rg1, rg2, rg4));
@@ -667,10 +624,12 @@ public class SelfTest {
         eq("长按 手势对象800ms", true, new RecordedGesture(0L, 800, new int[]{50}, new int[]{60}).isLongPress());
         eq("长按 手势对象短按不是", false, new RecordedGesture(0L, 120, new int[]{50}, new int[]{60}).isLongPress());
 
-        eq("复现时长 长按800ms@2×保持800", 800, ClickLogic.replayDuration(800, true, true, 200));
-        eq("复现时长 长按800ms@5×保持800", 800, ClickLogic.replayDuration(800, true, true, 500));
+        eq("复现时长 长按800ms@1× 1:1", 800, ClickLogic.replayDuration(800, true, true, 100));
+        eq("复现时长 长按800ms@2×按比例缩到500不破长按下限", 500, ClickLogic.replayDuration(800, true, true, 200));
+        eq("复现时长 长按800ms@5×保底500", 500, ClickLogic.replayDuration(800, true, true, 500));
         eq("复现时长 长按800ms@0.5×变1600", 1600, ClickLogic.replayDuration(800, true, true, 50));
-        eq("复现时长 抖动长按1000ms@3×保持1000", 1000, ClickLogic.replayDuration(1000, true, false, 300));
+        eq("复现时长 抖动长按1000ms@3×缩到500", 500, ClickLogic.replayDuration(1000, true, false, 300));
+        eq("复现时长 长按1200ms@1.5×变800", 800, ClickLogic.replayDuration(1200, true, true, 150));
         eq("复现时长 单击60ms@5×保底36", 36, ClickLogic.replayDuration(60, false, true, 500));
         eq("复现时长 单击60ms@2×保底36", 36, ClickLogic.replayDuration(60, false, true, 200));
         eq("复现时长 单击20ms@1×保底36", 36, ClickLogic.replayDuration(20, false, true, 100));
@@ -687,17 +646,29 @@ public class SelfTest {
         eq("标签 抖动长按", "长按 1.2s", new RecordedGesture(0L, 1200, new int[]{50, 58}, new int[]{60, 62}).kindLabel(24));
 
         // ---- 复现步骤标签（状态行 / 日志用）----
-        eq("复现标签 长按0.8s@2×不缩短", "长按 0.8s", ClickLogic.replayStepLabel(800, true, true, 200));
-        eq("复现标签 抖动长按1.2s@5×", "长按 1.2s", ClickLogic.replayStepLabel(1200, true, false, 500));
+        eq("复现标签 长按0.8s@1×", "长按 0.8s", ClickLogic.replayStepLabel(800, true, true, 100));
+        eq("复现标签 长按0.8s@2×缩到0.5s", "长按 0.5s", ClickLogic.replayStepLabel(800, true, true, 200));
+        eq("复现标签 抖动长按1.2s@5×保底0.5s", "长按 0.5s", ClickLogic.replayStepLabel(1200, true, false, 500));
         eq("复现标签 长按0.8s@0.5×拉长", "长按 1.6s", ClickLogic.replayStepLabel(800, true, true, 50));
         eq("复现标签 点击", "点击", ClickLogic.replayStepLabel(60, false, true, 100));
         eq("复现标签 滑动1000ms@2×", "滑动 0.5s", ClickLogic.replayStepLabel(1000, false, false, 200));
 
-        // ---- 录制透传时长：不缩放、单击保底 ----
-        eq("透传 点击120ms 原样", 120, ClickLogic.passThroughDuration(120, false, true));
-        eq("透传 点击10ms 保底36", 36, ClickLogic.passThroughDuration(10, false, true));
-        eq("透传 长按800ms 原样", 800, ClickLogic.passThroughDuration(800, true, true));
-        eq("透传 滑动1500ms 原样", 1500, ClickLogic.passThroughDuration(1500, false, false));
+        // ---- 无障碍滚动事件 → 复现滑动折线 ----
+        int[] sw = ClickLogic.scrollSwipePath(0, 0, 400, 800, 0, 300);
+        eq("滚动 折线4个数", 4, sw.length);
+        eq("滚动 中心x", 200, sw[0]);
+        eq("滚动 内容下滚→手指上划(y0>y1)", true, sw[1] > sw[3]);
+        eq("滚动 长度按delta", 300, sw[1] - sw[3]);
+        int[] sw2 = ClickLogic.scrollSwipePath(0, 0, 400, 800, 0, -300);
+        eq("滚动 内容上滚→手指下划", true, sw2[3] > sw2[1]);
+        int[] sw3 = ClickLogic.scrollSwipePath(0, 0, 400, 800, 300, 0);
+        eq("滚动 水平同y", true, sw3[1] == sw3[3]);
+        eq("滚动 内容右滚→手指左划", true, sw3[0] > sw3[2]);
+        int[] sw4 = ClickLogic.scrollSwipePath(0, 0, 400, 800, 0, 0);
+        eq("滚动 无delta默认往下翻", true, sw4[1] > sw4[3]);
+        eq("滚动 时长下限180", 180, ClickLogic.scrollSwipeDuration(0));
+        eq("滚动 时长原样", 320, ClickLogic.scrollSwipeDuration(320));
+        eq("滚动 时长上限800", 800, ClickLogic.scrollSwipeDuration(5000));
 
         System.out.println();
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");

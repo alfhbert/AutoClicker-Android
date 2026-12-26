@@ -259,12 +259,13 @@ public final class ClickLogic {
 
     /**
      * 复现时这一条手势实际按住多久（ms）：
-     * 长按保持录制时的按住时长（倍率只允许让它更长，不能缩短）；单击保底 REPLAY_TAP_MIN_MS；其余按倍率缩放。
+     * 长按和点击、滑动一样按倍率同比例缩放（1× 时与录制时长 1:1），但长按不缩到 LONG_PRESS_MIN_MS 以下
+     * （低于系统长按阈值就不再算长按了）；单击保底 REPLAY_TAP_MIN_MS；其余按倍率缩放。
      */
     public static int replayDuration(int durationMs, boolean longPress, boolean singlePoint, int speedPercent) {
         int scaled = scaleDuration(durationMs, speedPercent);
         if (longPress) {
-            return Math.max(scaled, Math.max(1, durationMs));
+            return Math.max(scaled, LONG_PRESS_MIN_MS);
         }
         if (singlePoint) {
             return Math.max(scaled, REPLAY_TAP_MIN_MS);
@@ -284,9 +285,52 @@ public final class ClickLogic {
         return String.format(Locale.US, "滑动 %.1fs", play / 1000.0);
     }
 
-    /** 录制透传：刚录下的手势原样注入给下面应用时的按住/滑动时长（100% 不缩放；单击保底 36 ms）。 */
-    public static int passThroughDuration(int durationMs, boolean longPress, boolean singlePoint) {
-        return replayDuration(durationMs, longPress, singlePoint, 100);
+    /**
+     * 无障碍滚动事件 → 复现用的滑动折线 [x0, y0, x1, y1]（一条直线，两条端点）。
+     * 落在滚动区域中心，手指方向与内容滚动方向相反（内容往下滚 = 手指往上划）；scrollDelta 全 0 时按「往下翻」处理。
+     */
+    public static int[] scrollSwipePath(int left, int top, int right, int bottom, int scrollDx, int scrollDy) {
+        int w = Math.max(1, right - left);
+        int h = Math.max(1, bottom - top);
+        int cx = left + w / 2;
+        int cy = top + h / 2;
+        if (scrollDy == 0 && scrollDx == 0) {
+            scrollDy = Math.max(1, h / 3);
+        }
+        if (Math.abs(scrollDy) >= Math.abs(scrollDx)) {
+            int len = clampSpan(Math.abs(scrollDy), Math.max(80, h / 5), Math.max(120, (h * 3) / 5));
+            int half = len / 2;
+            if (scrollDy > 0) {
+                // 内容往下滚（手指往上划）：起点在下方，终点在上方
+                return new int[]{cx, cy + half, cx, cy - half};
+            }
+            return new int[]{cx, cy - half, cx, cy + half};
+        }
+        int len = clampSpan(Math.abs(scrollDx), Math.max(80, w / 5), Math.max(120, (w * 3) / 5));
+        int half = len / 2;
+        if (scrollDx > 0) {
+            // 内容往右滚（手指往左划）
+            return new int[]{cx + half, cy, cx - half, cy};
+        }
+        return new int[]{cx - half, cy, cx + half, cy};
+    }
+
+    /** 滚动合成一条滑动时用多长：至少 180 ms，最多 800 ms，中间原样。 */
+    public static int scrollSwipeDuration(long spanMs) {
+        if (spanMs < 180L) {
+            return 180;
+        }
+        if (spanMs > 800L) {
+            return 800;
+        }
+        return (int) spanMs;
+    }
+
+    private static int clampSpan(int v, int lo, int hi) {
+        if (v < lo) {
+            return lo;
+        }
+        return Math.min(v, hi);
     }
 
     /** 按倍率缩放两拍之间的间隔（ms）：可以为 0，不会为负。 */
