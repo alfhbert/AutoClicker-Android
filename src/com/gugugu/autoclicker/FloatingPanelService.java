@@ -147,7 +147,15 @@ public class FloatingPanelService extends Service {
         }
         int idx = Math.max(0, Math.min(replayIndex, replayScript.count() - 1));
         RecordedGesture g = replayScript.gestureAt(idx);
-        return ClickLogic.replayStepLabel(g.durationMs, g.isLongPress(touchSlop), g.isTap(), replaySpeed);
+        boolean longPress = g.isLongPress(touchSlop);
+        String label = ClickLogic.replayStepLabel(g.durationMs, longPress, g.isTap(), replaySpeed);
+        if (longPress) {
+            int play = ClickLogic.replayDuration(g.durationMs, true, g.isTap(), replaySpeed);
+            if (!ClickLogic.longPressShortWarning(play, ViewConfiguration.getLongPressTimeout()).isEmpty()) {
+                label += " ⚠ 低于系统长按阈值";
+            }
+        }
+        return label;
     }
 
     /** 由主界面或通知栏触发：关闭整个悬浮窗服务（球、准星、面板一起消失）。 */
@@ -2138,10 +2146,13 @@ public class FloatingPanelService extends Service {
         updateBallForState();
         updateRecordLabels();
         applyToggleStyle();
+        String lpWarn = longPressTooShortAt(replaySpeed)
+                ? " · ⚠ 长按被缩到低于系统长按阈值（" + ViewConfiguration.getLongPressTimeout()
+                + " ms），可能触发不了，调低倍率可保住" : "";
         EventLog.add("复现开始", replayScript.summary() + " · 重复 " + ClickLogic.formatRepeat(repeat)
-                + " · 倍率 " + ClickLogic.formatSpeed(replaySpeed));
+                + " · 倍率 " + ClickLogic.formatSpeed(replaySpeed) + lpWarn);
         toast("开始复现：" + replayScript.summary() + " · " + ClickLogic.formatRepeat(repeat)
-                + " · " + ClickLogic.formatSpeed(replaySpeed));
+                + " · " + ClickLogic.formatSpeed(replaySpeed) + lpWarn);
         // 不立刻注射第一步：等浮层退场、焦点回落，否则第一步（尤其只录了一步长按时）会被自己刚摘掉的触摸板吞掉
         scheduleReplayStep(REPLAY_FIRST_DELAY_MS);
     }
@@ -2185,7 +2196,7 @@ public class FloatingPanelService extends Service {
             xs = replayScript.mappedXs(g, screenW);
             ys = replayScript.mappedYs(g, screenH);
         }
-        // 长按保持录制时的按住时长（按倍率缩短后就不再是长按）；单击保底 36 ms；其余按倍率缩放
+        // 整条时间轴严格同比例缩放（无保底）：长按/点击/滑动都按倍率缩，1× 与录制 1:1；长按缩到系统长按阈值以下会在状态行/日志标 ⚠
         final int playDurationMs = ClickLogic.replayDuration(
                 g.durationMs, longPress, g.isTap(), replaySpeed);
         boolean ok = svc.gesturePath(xs, ys, playDurationMs, new Runnable() {
@@ -2212,10 +2223,13 @@ public class FloatingPanelService extends Service {
         handler.removeCallbacks(replayWatchdogTask);
         handler.postDelayed(replayWatchdogTask, playDurationMs + GESTURE_TIMEOUT_EXTRA_MS);
         // 逐步落日志：每一轮每一步实际注入的是什么形式、按住多久、落在哪，导出日志可查
+        String stepWarn = longPress
+                ? ClickLogic.longPressShortWarning(playDurationMs, ViewConfiguration.getLongPressTimeout()) : "";
         EventLog.add("复现步骤", "第 " + (replayLoop + 1) + (repeat > 0 ? "/" + repeat : "/∞") + " 轮"
                 + " · 第 " + (replayIndex + 1) + "/" + n + " 步 · "
                 + ClickLogic.replayStepLabel(g.durationMs, longPress, g.isTap(), replaySpeed)
-                + " · (" + Math.round(xs[0]) + "," + Math.round(ys[0]) + ")");
+                + " · (" + Math.round(xs[0]) + "," + Math.round(ys[0]) + ")"
+                + (stepWarn.isEmpty() ? "" : " · " + stepWarn));
         updateRecordLabels();
     }
 
@@ -2244,6 +2258,24 @@ public class FloatingPanelService extends Service {
         replayIndex = 0;
         scheduleReplayStep(ClickLogic.scaleGap(REPLAY_LOOP_GAP_MS, replaySpeed));
         updateRecordLabels();
+    }
+
+    /** 按这个倍率播，脚本里的长按有没有哪一步会被缩到系统长按阈值以下（那样应用不会把它当长按）。 */
+    private boolean longPressTooShortAt(int speedPercent) {
+        if (replayScript == null) {
+            return false;
+        }
+        int th = ViewConfiguration.getLongPressTimeout();
+        for (int i = 0; i < replayScript.count(); i++) {
+            RecordedGesture g = replayScript.gestureAt(i);
+            if (!g.isLongPress(touchSlop)) {
+                continue;
+            }
+            if (ClickLogic.replayDuration(g.durationMs, true, g.isTap(), speedPercent) < th) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void finishReplay(String message, boolean completed) {

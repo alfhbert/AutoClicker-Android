@@ -219,10 +219,10 @@ public final class ClickLogic {
 
     // ---------------------------------------------------------------- 长按与复现时长
 
-    /** 复现时单击的最短按下时长（ms）：与连点注入的默认点击时长一致，太短部分应用会当成没点到。 */
-    public static final int REPLAY_TAP_MIN_MS = 36;
     /** 录到的按住时长达到这个值（ms）才可能是长按（系统默认长按时长 500 ms）。 */
     public static final int LONG_PRESS_MIN_MS = 500;
+    /** 不知道设备真实长按阈值时（ViewConfiguration.getLongPressTimeout() 拿不到）的估算值。 */
+    public static final int LONG_PRESS_TIMEOUT_FALLBACK_MS = 400;
     /** 长按判定允许的最大偏移（px）：按住时的轻微抖动不算移动。 */
     public static final int LONG_PRESS_SLOP_PX = 16;
 
@@ -258,24 +258,32 @@ public final class ClickLogic {
     }
 
     /**
-     * 复现时这一条手势实际按住多久（ms）：
-     * 长按和点击、滑动一样按倍率同比例缩放（1× 时与录制时长 1:1），但长按不缩到 LONG_PRESS_MIN_MS 以下
-     * （低于系统长按阈值就不再算长按了）；单击保底 REPLAY_TAP_MIN_MS；其余按倍率缩放。
+     * 复现时这一条手势实际按住多久（ms）：整条时间轴<b>严格按倍率同比例缩放</b>，不再设任何「保底」——
+     * 1× 与录制时长 1:1；2× 就是一半；0.5× 就是两倍。长按、点击、滑动一视同仁，
+     * 这样任何倍率下「每步按住多久、步间隔多久」都跟录制时按同一比例对得上（2× 下 0.8 s 的长按就是 0.4 s，
+     * 不会被卡在 0.5 s）。代价是长按缩到系统长按阈值以下时应用不会把它当长按 —— 用 {@link #longPressShortWarning}
+     * 在界面上提示该调低倍率。
      */
     public static int replayDuration(int durationMs, boolean longPress, boolean singlePoint, int speedPercent) {
-        int scaled = scaleDuration(durationMs, speedPercent);
-        if (longPress) {
-            return Math.max(scaled, LONG_PRESS_MIN_MS);
-        }
-        if (singlePoint) {
-            return Math.max(scaled, REPLAY_TAP_MIN_MS);
-        }
-        return scaled;
+        return scaleDuration(durationMs, speedPercent);
     }
 
-    /** 录制补发：刚录下的手势原样注入给下面应用时的按住/滑动时长（100% 不缩放，与手按住/划动的时长 1:1；单击保底 36 ms）。 */
+    /** 录制补发：刚录下的手势原样注入给下面应用时的按住/滑动时长（与手按住/划动的时长 1:1 原样，不缩放）。 */
     public static int passThroughDuration(int durationMs, boolean longPress, boolean singlePoint) {
-        return replayDuration(durationMs, longPress, singlePoint, 100);
+        return Math.max(1, durationMs);
+    }
+
+    /**
+     * 长按被倍率缩到 playDurationMs 后，短于系统长按阈值（thresholdMs，<=0 时按 LONG_PRESS_TIMEOUT_FALLBACK_MS 估）
+     * 就触发不了长按：返回给界面/日志的一句提示；够长返回空串。
+     */
+    public static String longPressShortWarning(int playDurationMs, int thresholdMs) {
+        int th = thresholdMs > 0 ? thresholdMs : LONG_PRESS_TIMEOUT_FALLBACK_MS;
+        if (playDurationMs >= th) {
+            return "";
+        }
+        return String.format(Locale.US, "⚠ 长按只按了 %.1fs，短于系统长按阈值 %.1fs，多半触发不了",
+                playDurationMs / 1000.0, th / 1000.0);
     }
 
     /** 复现步骤标签：「长按 1.2s」/「点击」/「滑动 0.6s」，时长按这一轮实际注入的按住时长算。 */

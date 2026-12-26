@@ -625,17 +625,28 @@ public class SelfTest {
         eq("长按 手势对象短按不是", false, new RecordedGesture(0L, 120, new int[]{50}, new int[]{60}).isLongPress());
 
         eq("复现时长 长按800ms@1× 1:1", 800, ClickLogic.replayDuration(800, true, true, 100));
-        eq("复现时长 长按800ms@2×按比例缩到500不破长按下限", 500, ClickLogic.replayDuration(800, true, true, 200));
-        eq("复现时长 长按800ms@5×保底500", 500, ClickLogic.replayDuration(800, true, true, 500));
+        eq("复现时长 长按800ms@2×严格减半到400", 400, ClickLogic.replayDuration(800, true, true, 200));
+        eq("复现时长 长按800ms@5×严格到160", 160, ClickLogic.replayDuration(800, true, true, 500));
         eq("复现时长 长按800ms@0.5×变1600", 1600, ClickLogic.replayDuration(800, true, true, 50));
-        eq("复现时长 抖动长按1000ms@3×缩到500", 500, ClickLogic.replayDuration(1000, true, false, 300));
+        eq("复现时长 抖动长按1000ms@3×缩到333", 333, ClickLogic.replayDuration(1000, true, false, 300));
         eq("复现时长 长按1200ms@1.5×变800", 800, ClickLogic.replayDuration(1200, true, true, 150));
-        eq("复现时长 单击60ms@5×保底36", 36, ClickLogic.replayDuration(60, false, true, 500));
-        eq("复现时长 单击60ms@2×保底36", 36, ClickLogic.replayDuration(60, false, true, 200));
-        eq("复现时长 单击20ms@1×保底36", 36, ClickLogic.replayDuration(20, false, true, 100));
+        eq("复现时长 长按600ms@1.5×严格到400(不卡500)", 400, ClickLogic.replayDuration(600, true, true, 150));
+        eq("复现时长 单击60ms@5×严格到12(不保底)", 12, ClickLogic.replayDuration(60, false, true, 500));
+        eq("复现时长 单击60ms@2×到30", 30, ClickLogic.replayDuration(60, false, true, 200));
+        eq("复现时长 单击20ms@1× 1:1", 20, ClickLogic.replayDuration(20, false, true, 100));
         eq("复现时长 单击100ms@2×变50", 50, ClickLogic.replayDuration(100, false, true, 200));
         eq("复现时长 滑动1000ms@2×变500", 500, ClickLogic.replayDuration(1000, false, false, 200));
         eq("复现时长 滑动100ms@5×变20", 20, ClickLogic.replayDuration(100, false, false, 500));
+        // 整条时间轴同比例：同一条手势在 2× 下的时长 + 间隔 = 录制时的一半（四舍五入 1 ms 内）
+        long recCycle = 800 + 250 + 120;            // 长按 800 + 空档 250 + 点击 120
+        long playCycle = ClickLogic.replayDuration(800, true, true, 200)
+                + ClickLogic.scaleGap(250, 200)
+                + ClickLogic.replayDuration(120, false, true, 200);
+        eq("复现时长 200% 整条时间轴严格减半", recCycle / 2, playCycle);
+        long slowCycle = ClickLogic.replayDuration(800, true, true, 50)
+                + ClickLogic.scaleGap(250, 50)
+                + ClickLogic.replayDuration(120, false, true, 50);
+        eq("复现时长 50% 整条时间轴严格翻倍", recCycle * 2, slowCycle);
 
         // ---- 长按：touchSlop 容差 + 录制状态条/触摸板标签 ----
         eq("长按 touchSlop24下17px仍算长按", true, ClickLogic.isLongPress(900, new int[]{100, 117}, new int[]{200, 200}, 24));
@@ -647,11 +658,20 @@ public class SelfTest {
 
         // ---- 复现步骤标签（状态行 / 日志用）----
         eq("复现标签 长按0.8s@1×", "长按 0.8s", ClickLogic.replayStepLabel(800, true, true, 100));
-        eq("复现标签 长按0.8s@2×缩到0.5s", "长按 0.5s", ClickLogic.replayStepLabel(800, true, true, 200));
-        eq("复现标签 抖动长按1.2s@5×保底0.5s", "长按 0.5s", ClickLogic.replayStepLabel(1200, true, false, 500));
+        eq("复现标签 长按0.8s@2×→0.4s", "长按 0.4s", ClickLogic.replayStepLabel(800, true, true, 200));
+        eq("复现标签 抖动长按1.2s@5×→0.2s", "长按 0.2s", ClickLogic.replayStepLabel(1200, true, false, 500));
         eq("复现标签 长按0.8s@0.5×拉长", "长按 1.6s", ClickLogic.replayStepLabel(800, true, true, 50));
         eq("复现标签 点击", "点击", ClickLogic.replayStepLabel(60, false, true, 100));
         eq("复现标签 滑动1000ms@2×", "滑动 0.5s", ClickLogic.replayStepLabel(1000, false, false, 200));
+
+        // ---- 长按被缩到系统长按阈值以下的提示 ----
+        eq("长按提示 0.4s够阈值无提示", "", ClickLogic.longPressShortWarning(400, 400));
+        eq("长按提示 0.5s够阈值无提示", "", ClickLogic.longPressShortWarning(500, 400));
+        eq("长按提示 0.3s短于阈值有提示", true, ClickLogic.longPressShortWarning(300, 400).startsWith("⚠"));
+        eq("长按提示 0.2s短于阈值有提示", true, ClickLogic.longPressShortWarning(200, 0).startsWith("⚠"));
+        eq("长按提示 阈值未知按400估-0.4s够", "", ClickLogic.longPressShortWarning(400, 0));
+        eq("长按提示 文案含实际时长", true, ClickLogic.longPressShortWarning(300, 400).contains("0.3s"));
+        eq("长按提示 文案含阈值", true, ClickLogic.longPressShortWarning(300, 400).contains("0.4s"));
 
         // ---- 无障碍滚动事件 → 复现滑动折线 ----
         int[] sw = ClickLogic.scrollSwipePath(0, 0, 400, 800, 0, 300);
@@ -732,11 +752,11 @@ public class SelfTest {
         eq("补发5 reset后空闲", false, pte5.isBusy());
         eq("补发5 reset后不锁", false, pte5.isLocked());
 
-        // 录制补发时长：与手按住/划动的时长 1:1（点击保底 36 ms，长按不低于 0.5 s）
+        // 录制补发时长：与手按住/划动的时长 1:1 原样（没有任何保底/放大）
         eq("补发时长 点击60", 60, ClickLogic.passThroughDuration(60, false, true));
-        eq("补发时长 极短点击保底36", 36, ClickLogic.passThroughDuration(12, false, true));
+        eq("补发时长 极短点击12原样", 12, ClickLogic.passThroughDuration(12, false, true));
         eq("补发时长 长按800原样", 800, ClickLogic.passThroughDuration(800, true, true));
-        eq("补发时长 长按不足500补到500", 500, ClickLogic.passThroughDuration(420, true, true));
+        eq("补发时长 长按420原样", 420, ClickLogic.passThroughDuration(420, true, true));
         eq("补发时长 滑动350原样", 350, ClickLogic.passThroughDuration(350, false, false));
 
         // ---- 录制会话（触摸板采样 → 手势）----
