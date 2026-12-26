@@ -71,6 +71,11 @@ public class FloatingPanelService extends Service {
     private static final int UI_LONG_PRESS_MS = 800;
     /** 连续滚动事件间隔小于它就并成同一次滑动。 */
     private static final long SCROLL_MERGE_GAP_MS = 260L;
+    /**
+     * 旁听触摸兜底：手指按下后等这么久还没等到任何无障碍事件（点击/长按/滚动），就按一次点击补录。
+     * 要比系统长按超时（约 500 ms）晚一点，别抢在长按事件前面。
+     */
+    private static final long TOUCH_SETTLE_MS = ViewConfiguration.getLongPressTimeout() + 150L;
 
     private static final int BALL_DP = 52;
     private static final int CROSS_DP = 56;
@@ -260,6 +265,22 @@ public class FloatingPanelService extends Service {
     private String lastScrollSig = "";
     private int lastScrollX;
     private int lastScrollY;
+    /**
+     * 旁听（FLAG_WATCH_OUTSIDE_TOUCH）到的手指按下：有些 App 的自定义控件（比如某些菜单里的「删除」）
+     * 点了不发无障碍点击事件，靠它兜底 —— 等无障碍事件；等不到就按一次点击补录。
+     */
+    private boolean touchPending;
+    private boolean touchHandled;
+    private boolean touchSettled;
+    private int touchX;
+    private int touchY;
+    private long touchDownT;
+    private final Runnable touchSettleTask = new Runnable() {
+        @Override
+        public void run() {
+            settlePendingTouch();
+        }
+    };
     private final Runnable scrollFlushTask = new Runnable() {
         @Override
         public void run() {
@@ -1761,6 +1782,10 @@ public class FloatingPanelService extends Service {
         recorded.clear();
         scrollPending = false;
         lastScrollSig = "";
+        touchPending = false;
+        touchHandled = false;
+        touchSettled = false;
+        handler.removeCallbacks(touchSettleTask);
         recordStartedAt = SystemClock.uptimeMillis();
         recording = true;
         script = AppConfig.getRecordScript(this);
@@ -1791,6 +1816,16 @@ public class FloatingPanelService extends Service {
         bar.setBackgroundResource(R.drawable.bg_panel);
         bar.setPadding(dp(14), dp(8), dp(8), dp(8));
         bar.setClickable(true);
+        // 旁听触摸：状态条窗口挂 FLAG_WATCH_OUTSIDE_TOUCH 后，屏幕任何地方的手指按下都会以 ACTION_OUTSIDE 报到这里
+        bar.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                if (e.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
+                    onOutsideTouch(e.getRawX(), e.getRawY(), e.getEventTime());
+                }
+                return false;
+            }
+        });
 
         recordBarText = new TextView(this);
         recordBarText.setTextColor(COL_OK);
@@ -1837,6 +1872,7 @@ public class FloatingPanelService extends Service {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         recordLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         recordLp.y = statusBarHeight() + dp(8);
+        recordLp.flags |= WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
         if (Build.VERSION.SDK_INT >= 28) {
             recordLp.layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
@@ -1880,11 +1916,35 @@ public class FloatingPanelService extends Service {
             return;
         }
         flushPendingScroll();
+        boolean longPress = type == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED;
+        if (type == AccessibilityEvent.TYPE_VIEW_CLICKED && touchSettled) {
+            // 这次触摸已经按「兜底点击」录过了（按住超过 TOUCH_SETTLE_MS 才抬手），晚到的点击事件不重复记
+            touchSettled = false;
+            return;
+        }
         int[] c = sourceCenter(ev);
+        if (c == null && touchPending && !touchSettled) {
+            // 事件没带来源控件的边界：用旁听到的手指按下位置兜底
+            c = new int[]{touchX, touchY};
+        }
         if (c == null) {
             return;
         }
-        boolean longPress = type == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED;
+        if (longPress && touchSettled) {
+            // 极少见：长按事件比兜底点击还晚到 —— 把刚补的那条点击改回这条长按
+            touchSettled = false;
+            if (!recorded.isEmpty()) {
+                recorded.set(recorded.size() - 1, new RecordedGesture(
+                        Math.max(0L, touchDownT - recordStartedAt), UI_LONG_PRESS_MS,
+                        new int[]{c[0]}, new int[]{c[1]}));
+                updateRecordBar();
+                updateRecordLabels();
+            }
+            return;
+        }
+        if (touchPending) {
+            touchHandled = true;
+        }
         long t = ev.getEventTime();
         // 事件时刻不是按下时刻：点击事件在抬手（UP）时发，长按事件在「按下 + 系统长按超时」时发。
         // 往回推出按下时刻，步间空档才能和录制时的真实节奏 1:1 对上。
@@ -1893,6 +1953,57 @@ public class FloatingPanelService extends Service {
         onUiStepRecorded(new RecordedGesture(
                 Math.max(0L, downAt - recordStartedAt), dur,
                 new int[]{c[0]}, new int[]{c[1]}));
+    }
+
+    /**
+     * 旁听触摸（状态条窗口挂了 FLAG_WATCH_OUTSIDE_TOUCH）：落在状态条外面的任何手指按下都会以
+     * ACTION_OUTSIDE 报到这里（只有按下位置，没有抬起）。有些 App 的自定义控件（例如某些菜单里的
+     * 「删除」）点了不发无障碍点击事件，就靠它兜底：按下后 TOUCH_SETTLE_MS 内没等到点击/长按/滚动
+     * 事件，按一次点击补录在按下位置；等到了就以无障碍事件为准（不重复记）。
+     */
+    private void onOutsideTouch(float x, float y, long t) {
+        if (!recording) {
+            return;
+        }
+        if (x <= 0f && y <= 0f) {
+            return; // 个别 ROM 把坐标抹成 0,0：宁可不补，也别记到左上角
+        }
+        if (isOnBall(x, y)) {
+            return; // 自己悬浮球上的触摸（点「停」/拖球）不算操作
+        }
+        settlePendingTouch(); // 上一次还没定论的手指先按点击落库
+        touchPending = true;
+        touchHandled = false;
+        touchSettled = false;
+        touchX = Math.round(x);
+        touchY = Math.round(y);
+        touchDownT = t;
+        handler.removeCallbacks(touchSettleTask);
+        handler.postDelayed(touchSettleTask, TOUCH_SETTLE_MS);
+    }
+
+    private boolean isOnBall(float x, float y) {
+        if (ballLp == null || ballView == null || ballView.getVisibility() != View.VISIBLE) {
+            return false;
+        }
+        int size = dp(BALL_DP);
+        return x >= ballLp.x && x <= ballLp.x + size && y >= ballLp.y && y <= ballLp.y + size;
+    }
+
+    /** 给这次旁听到的触摸定论：已被无障碍事件认领就清掉；没有就按一次点击补录在按下位置。 */
+    private void settlePendingTouch() {
+        handler.removeCallbacks(touchSettleTask);
+        if (!touchPending) {
+            return;
+        }
+        touchPending = false;
+        if (touchHandled || touchSettled || !recording) {
+            return;
+        }
+        touchSettled = true;
+        onUiStepRecorded(new RecordedGesture(
+                Math.max(0L, touchDownT - recordStartedAt), UI_CLICK_MS,
+                new int[]{touchX}, new int[]{touchY}));
     }
 
     /** 取无障碍事件来源控件在屏幕上的矩形中心；拿不到（无来源/无窗口内容权限/矩形为空）返回 null。 */
@@ -1936,6 +2047,9 @@ public class FloatingPanelService extends Service {
         Rect r = sourceRect(ev);
         if (r == null) {
             return;
+        }
+        if (touchPending) {
+            touchHandled = true; // 这次触摸是滑动，别让兜底点击把它补成点击
         }
         long t = ev.getEventTime();
         int dx = ev.getScrollDeltaX();
@@ -2021,9 +2135,11 @@ public class FloatingPanelService extends Service {
         if (!recording) {
             return false;
         }
+        settlePendingTouch();
         flushPendingScroll();
         recording = false;
         handler.removeCallbacks(scrollFlushTask);
+        handler.removeCallbacks(touchSettleTask);
         removeImmediately(recordView);
         recordView = null;
         recordBarText = null;
