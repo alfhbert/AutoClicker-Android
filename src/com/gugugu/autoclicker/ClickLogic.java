@@ -1,5 +1,7 @@
 package com.gugugu.autoclicker;
 
+import java.util.Locale;
+
 /**
  * 纯逻辑层：不依赖任何 Android API，便于在编译机上直接做单元自测。
  */
@@ -268,6 +270,18 @@ public final class ClickLogic {
             return Math.max(scaled, REPLAY_TAP_MIN_MS);
         }
         return scaled;
+    }
+
+    /** 复现步骤标签：「长按 1.2s」/「点击」/「滑动 0.6s」，时长按这一轮实际注入的按住时长算。 */
+    public static String replayStepLabel(int durationMs, boolean longPress, boolean singlePoint, int speedPercent) {
+        int play = replayDuration(durationMs, longPress, singlePoint, speedPercent);
+        if (longPress) {
+            return String.format(Locale.US, "长按 %.1fs", play / 1000.0);
+        }
+        if (singlePoint) {
+            return "点击";
+        }
+        return String.format(Locale.US, "滑动 %.1fs", play / 1000.0);
     }
 
     /** 按倍率缩放两拍之间的间隔（ms）：可以为 0，不会为负。 */

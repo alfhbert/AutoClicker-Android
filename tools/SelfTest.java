@@ -686,6 +686,13 @@ public class SelfTest {
         eq("标签 滑动", "滑动", new RecordedGesture(0L, 400, new int[]{50, 90}, new int[]{60, 60}).kindLabel(24));
         eq("标签 抖动长按", "长按 1.2s", new RecordedGesture(0L, 1200, new int[]{50, 58}, new int[]{60, 62}).kindLabel(24));
 
+        // ---- 复现步骤标签（状态行 / 日志用）----
+        eq("复现标签 长按0.8s@2×不缩短", "长按 0.8s", ClickLogic.replayStepLabel(800, true, true, 200));
+        eq("复现标签 抖动长按1.2s@5×", "长按 1.2s", ClickLogic.replayStepLabel(1200, true, false, 500));
+        eq("复现标签 长按0.8s@0.5×拉长", "长按 1.6s", ClickLogic.replayStepLabel(800, true, true, 50));
+        eq("复现标签 点击", "点击", ClickLogic.replayStepLabel(60, false, true, 100));
+        eq("复现标签 滑动1000ms@2×", "滑动 0.5s", ClickLogic.replayStepLabel(1000, false, false, 200));
+
         System.out.println();
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");
         if (failed > 0) {

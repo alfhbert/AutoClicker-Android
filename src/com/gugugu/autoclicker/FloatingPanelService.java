@@ -133,6 +133,16 @@ public class FloatingPanelService extends Service {
         return replayScript == null ? 0 : replayScript.count();
     }
 
+    /** 当前这一步在复现里按什么形式注入：「长按 1.2s」/「点击」/「滑动 0.6s」。 */
+    public String replayStepLabelForUi() {
+        if (replayScript == null || replayScript.count() == 0) {
+            return "";
+        }
+        int idx = Math.max(0, Math.min(replayIndex, replayScript.count() - 1));
+        RecordedGesture g = replayScript.gestureAt(idx);
+        return ClickLogic.replayStepLabel(g.durationMs, g.isLongPress(touchSlop), g.isTap(), replaySpeed);
+    }
+
     /** 由主界面或通知栏触发：关闭整个悬浮窗服务（球、准星、面板一起消失）。 */
     /**
      * 就地校准：让<b>正在用的这套引擎</b>以 5 ms 目标跑 15 秒，把收敛出来的下限写回。
@@ -1665,7 +1675,7 @@ public class FloatingPanelService extends Service {
                 info = "复现中 " + (replayLoop + 1)
                         + (cfgRepeat > 0 ? "/" + cfgRepeat : "/∞")
                         + " 轮 · 第 " + Math.min(replayIndex + 1, total) + "/" + total + " 步 · "
-                        + ClickLogic.formatSpeed(replaySpeed);
+                        + replayStepLabelForUi() + " · " + ClickLogic.formatSpeed(replaySpeed);
             } else if (has) {
                 info = "已录 " + script.summary() + " · "
                         + ClickLogic.formatRepeat(cfgRepeat) + " · "
@@ -2039,6 +2049,11 @@ public class FloatingPanelService extends Service {
         replayDispatchRetries = 0;
         handler.removeCallbacks(replayWatchdogTask);
         handler.postDelayed(replayWatchdogTask, playDurationMs + GESTURE_TIMEOUT_EXTRA_MS);
+        // 逐步落日志：每一轮每一步实际注入的是什么形式、按住多久、落在哪，导出日志可查
+        EventLog.add("复现步骤", "第 " + (replayLoop + 1) + (repeat > 0 ? "/" + repeat : "/∞") + " 轮"
+                + " · 第 " + (replayIndex + 1) + "/" + n + " 步 · "
+                + ClickLogic.replayStepLabel(g.durationMs, longPress, g.isTap(), replaySpeed)
+                + " · (" + Math.round(xs[0]) + "," + Math.round(ys[0]) + ")");
         updateRecordLabels();
     }
 

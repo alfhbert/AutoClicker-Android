@@ -464,7 +464,8 @@ public class MainActivity extends Activity {
                 int cur = Math.min(svc.replayIndexForUi() + 1, total);
                 tvRecordState.setText("复现中 · 第 " + (svc.replayLoopForUi() + 1) + " 轮"
                         + (repeat > 0 ? " / " + repeat : "（∞）")
-                        + " · 第 " + cur + "/" + total + " 步 · " + ClickLogic.formatSpeed(speed));
+                        + " · 第 " + cur + "/" + total + " 步 · " + svc.replayStepLabelForUi()
+                        + " · " + ClickLogic.formatSpeed(speed));
             } else if (has) {
                 tvRecordState.setTextColor(COLOR_DIM);
                 tvRecordState.setText("已录制 " + script.summary() + " · 重复 "
@@ -652,7 +653,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Throwable t) {
-            return "3.0.2";
+            return "3.0.3";
         }
     }
 
