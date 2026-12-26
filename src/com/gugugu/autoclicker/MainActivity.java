@@ -653,7 +653,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Throwable t) {
-            return "3.1.1";
+            return "4.0.0";
         }
     }
 

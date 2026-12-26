@@ -10,7 +10,7 @@ BUILD="$ROOT/build"
 GEN="$BUILD/gen"
 CLASSES="$BUILD/classes"
 DEX="$BUILD/dex"
-OUT_APK="$ROOT/AutoClicker-3.1.1.apk"
+OUT_APK="$ROOT/AutoClicker-4.0.0.apk"
 
 for bin in "$BT/aapt2" "$BT/d8" "$BT/apksigner" "$BT/zipalign" "$ANDROID_JAR" "$JDK_BIN/javac" "$JDK_BIN/keytool"; do
   [ -e "$bin" ] || { echo "缺少构建组件: $bin"; exit 1; }
@@ -30,8 +30,8 @@ echo "[2/6] 链接资源与清单"
   --java "$GEN" \
   --min-sdk-version 24 \
   --target-sdk-version 33 \
-  --version-code 32 \
-  --version-name 3.1.1 \
+  --version-code 33 \
+  --version-name 4.0.0 \
   "$BUILD/res.zip"
 
 echo "[3/6] 编译 Java 源码"

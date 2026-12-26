@@ -58,11 +58,7 @@ public class ClickAccessibilityService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        // 只在录制时用：把用户真实操作留下的点击 / 长按 / 滚动事件交给悬浮窗服务记成步骤
-        FloatingPanelService panel = FloatingPanelService.getInstance();
-        if (panel != null) {
-            panel.onAccessibilityEventForRecord(event);
-        }
+        // 录制走全屏触摸板 + 立即补发（不依赖无障碍事件）；这里不需要处理任何事件。
     }
 
     @Override

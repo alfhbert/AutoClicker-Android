@@ -670,6 +670,100 @@ public class SelfTest {
         eq("滚动 时长原样", 320, ClickLogic.scrollSwipeDuration(320));
         eq("滚动 时长上限800", 800, ClickLogic.scrollSwipeDuration(5000));
 
+        // ---- 录制补发（透传）排队状态机 ----
+        PassThroughEngine pte = new PassThroughEngine();
+        RecordedGesture ptg1 = new RecordedGesture(0L, 800, new int[]{100}, new int[]{200});
+        RecordedGesture ptg2 = new RecordedGesture(1000L, 60, new int[]{300}, new int[]{400});
+        eq("补发 初始空闲", false, pte.isBusy());
+        eq("补发 空队列kick", PassThroughEngine.OP_NONE, pte.kick());
+        eq("补发 录一步→锁触摸板", PassThroughEngine.OP_LOCK, pte.onGestureRecorded(ptg1));
+        eq("补发 锁着", true, pte.isLocked());
+        eq("补发 锁着不重复锁", PassThroughEngine.OP_NONE, pte.kick());
+        eq("补发 延时到→注入", PassThroughEngine.OP_INJECT, pte.onLockDelayElapsed());
+        eq("补发 取队首", true, pte.takeForInject() == ptg1);
+        eq("补发 在飞", true, pte.isInFlight());
+        eq("补发 队空", 0, pte.pendingCount());
+        // 关键：按下已经交给系统 → 马上恢复触摸板（不等整条手势播完）；此时手势还在飞，不会马上再锁
+        eq("补发 按下发出即恢复", PassThroughEngine.OP_UNLOCK, pte.onRestoreDelayElapsed());
+        eq("补发 恢复后可触摸", false, pte.isLocked());
+        eq("补发 手势仍在飞", true, pte.isInFlight());
+        // 长按注入还在播（在飞），用户马上又录了一步（点删除）：排队，不打断，也不把触摸板锁住
+        eq("补发 手指按下", PassThroughEngine.OP_NONE, pte.onFingerDown());
+        eq("补发 在飞时录新一步→排队不锁", PassThroughEngine.OP_NONE, pte.onGestureRecorded(ptg2));
+        eq("补发 排队1条", 1, pte.pendingCount());
+        eq("补发 手指抬起(在飞仍排队)", PassThroughEngine.OP_NONE, pte.onFingerUp());
+        eq("补发 上条完成→开始补下一条(锁)", PassThroughEngine.OP_LOCK, pte.onInjectDone());
+        eq("补发 第二条 延时到→注入", PassThroughEngine.OP_INJECT, pte.onLockDelayElapsed());
+        eq("补发 取第二条", true, pte.takeForInject() == ptg2);
+        // 极短的点击：完成回调先于恢复延时到 → 仍锁着不再重复锁；恢复延时到只解锁不再排新
+        eq("补发 短点击先回调→仍锁着不再锁", PassThroughEngine.OP_NONE, pte.onInjectDone());
+        eq("补发 恢复延时到→解锁", PassThroughEngine.OP_UNLOCK, pte.onRestoreDelayElapsed());
+        eq("补发 全部完成", false, pte.isBusy());
+
+        // 手指按在触摸板上时：排了队也先不锁、不注入，手指抬起才开始
+        PassThroughEngine pte2 = new PassThroughEngine();
+        pte2.onFingerDown();
+        eq("补发2 手指按着不锁", PassThroughEngine.OP_NONE, pte2.onGestureRecorded(ptg1));
+        eq("补发2 手指抬起才开始锁", PassThroughEngine.OP_LOCK, pte2.onFingerUp());
+        eq("补发2 延时到→注入", PassThroughEngine.OP_INJECT, pte2.onLockDelayElapsed());
+        eq("补发2 取到队首", true, pte2.takeForInject() == ptg1);
+
+        // 锁定后意外检测到手指按着：延时到也不注入，直接解锁
+        PassThroughEngine pte3 = new PassThroughEngine();
+        pte3.onGestureRecorded(ptg1);
+        pte3.onFingerDown();
+        eq("补发3 锁着延时到但手指按着→解锁", PassThroughEngine.OP_UNLOCK, pte3.onLockDelayElapsed());
+        eq("补发3 解锁后不锁", false, pte3.isLocked());
+
+        // 系统拒绝注入：丢掉排队的并解锁，不反复重试
+        PassThroughEngine pte4 = new PassThroughEngine();
+        pte4.onGestureRecorded(ptg1);
+        pte4.onGestureRecorded(ptg2);
+        pte4.onLockDelayElapsed();
+        pte4.takeForInject();
+        eq("补发4 注入被拒→解锁", PassThroughEngine.OP_UNLOCK, pte4.onDispatchFailed());
+        eq("补发4 队列清空", 0, pte4.pendingCount());
+        eq("补发4 空闲", false, pte4.isBusy());
+
+        // reset：结束录制时清空一切
+        PassThroughEngine pte5 = new PassThroughEngine();
+        pte5.onGestureRecorded(ptg1);
+        pte5.reset();
+        eq("补发5 reset后空闲", false, pte5.isBusy());
+        eq("补发5 reset后不锁", false, pte5.isLocked());
+
+        // 录制补发时长：与手按住/划动的时长 1:1（点击保底 36 ms，长按不低于 0.5 s）
+        eq("补发时长 点击60", 60, ClickLogic.passThroughDuration(60, false, true));
+        eq("补发时长 极短点击保底36", 36, ClickLogic.passThroughDuration(12, false, true));
+        eq("补发时长 长按800原样", 800, ClickLogic.passThroughDuration(800, true, true));
+        eq("补发时长 长按不足500补到500", 500, ClickLogic.passThroughDuration(420, true, true));
+        eq("补发时长 滑动350原样", 350, ClickLogic.passThroughDuration(350, false, false));
+
+        // ---- 录制会话（触摸板采样 → 手势）----
+        RecordingSession rses = new RecordingSession();
+        eq("会话 按下", true, rses.down(100f, 200f, 1000L));
+        eq("会话 重复按下失败", false, rses.down(100f, 200f, 1001L));
+        rses.move(101f, 200f, 1010L); // 位移 1px < 2px：不记
+        rses.move(150f, 220f, 1020L);
+        RecordedGesture rsg = rses.up(160f, 230f, 1100L);
+        eq("会话 抬手出手势", true, rsg != null);
+        eq("会话 起点0", 0L, rsg.startMs);
+        eq("会话 时长100", 100, rsg.durationMs);
+        eq("会话 抖动点被滤掉", 3, rsg.pointCount());
+        eq("会话 首点x", 100, rsg.xs[0]);
+        eq("会话 末点x", 160, rsg.xs[2]);
+        eq("会话 末点y", 230, rsg.ys[2]);
+        eq("会话 抬手后无活动", false, rses.isActive());
+        eq("会话 没按下抬手返回null", true, rses.up(1f, 1f, 1200L) == null);
+        eq("会话 第一条起点已定", 1000L, rses.recordStartAt());
+        rses.down(10f, 20f, 3000L);
+        rses.move(14f, 24f, 3100L);
+        RecordedGesture rsg2 = rses.up(14f, 24f, 3500L);
+        eq("会话 第二条起点相对第一条", 2000L, rsg2.startMs);
+        eq("会话 第二条时长500", 500, rsg2.durationMs);
+        rses.reset();
+        eq("会话 reset后起点-1", -1L, rses.recordStartAt());
+
         System.out.println();
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");
         if (failed > 0) {

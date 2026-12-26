@@ -273,6 +273,11 @@ public final class ClickLogic {
         return scaled;
     }
 
+    /** 录制补发：刚录下的手势原样注入给下面应用时的按住/滑动时长（100% 不缩放，与手按住/划动的时长 1:1；单击保底 36 ms）。 */
+    public static int passThroughDuration(int durationMs, boolean longPress, boolean singlePoint) {
+        return replayDuration(durationMs, longPress, singlePoint, 100);
+    }
+
     /** 复现步骤标签：「长按 1.2s」/「点击」/「滑动 0.6s」，时长按这一轮实际注入的按住时长算。 */
     public static String replayStepLabel(int durationMs, boolean longPress, boolean singlePoint, int speedPercent) {
         int play = replayDuration(durationMs, longPress, singlePoint, speedPercent);
