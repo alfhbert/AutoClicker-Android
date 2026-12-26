@@ -215,6 +215,52 @@ public final class ClickLogic {
         return (int) Math.max(1L, scaled);
     }
 
+    // ---------------------------------------------------------------- 长按与复现时长
+
+    /** 复现时单击的最短按下时长（ms）：与连点注入的默认点击时长一致，太短部分应用会当成没点到。 */
+    public static final int REPLAY_TAP_MIN_MS = 36;
+    /** 录到的按住时长达到这个值（ms）才可能是长按（系统默认长按时长 500 ms）。 */
+    public static final int LONG_PRESS_MIN_MS = 500;
+    /** 长按判定允许的最大偏移（px）：按住时的轻微抖动不算移动。 */
+    public static final int LONG_PRESS_SLOP_PX = 16;
+
+    /**
+     * 是否是一条「按住不动」的长按手势：持续 ≥ LONG_PRESS_MIN_MS，且所有采样点离按下点都不超过 LONG_PRESS_SLOP_PX。
+     * 长按必须保持按住时长，按倍率把它缩短后目标应用不会再把它当成长按。
+     */
+    public static boolean isLongPress(int durationMs, int[] xs, int[] ys) {
+        if (durationMs < LONG_PRESS_MIN_MS || xs == null || ys == null
+                || xs.length == 0 || xs.length != ys.length) {
+            return false;
+        }
+        int x0 = xs[0];
+        int y0 = ys[0];
+        long slopSq = (long) LONG_PRESS_SLOP_PX * LONG_PRESS_SLOP_PX;
+        for (int i = 1; i < xs.length; i++) {
+            long dx = xs[i] - x0;
+            long dy = ys[i] - y0;
+            if (dx * dx + dy * dy > slopSq) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 复现时这一条手势实际按住多久（ms）：
+     * 长按保持录制时的按住时长（倍率只允许让它更长，不能缩短）；单击保底 REPLAY_TAP_MIN_MS；其余按倍率缩放。
+     */
+    public static int replayDuration(int durationMs, boolean longPress, boolean singlePoint, int speedPercent) {
+        int scaled = scaleDuration(durationMs, speedPercent);
+        if (longPress) {
+            return Math.max(scaled, Math.max(1, durationMs));
+        }
+        if (singlePoint) {
+            return Math.max(scaled, REPLAY_TAP_MIN_MS);
+        }
+        return scaled;
+    }
+
     /** 按倍率缩放两拍之间的间隔（ms）：可以为 0，不会为负。 */
     public static long scaleGap(long gapMs, int speedPercent) {
         if (gapMs <= 0L) {

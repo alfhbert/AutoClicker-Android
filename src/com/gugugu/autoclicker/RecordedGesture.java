@@ -33,6 +33,11 @@ public final class RecordedGesture {
         return xs.length == 1;
     }
 
+    /** 长按（按住不动 ≥ 500 ms）：复现时必须保持按住时长，不随倍率缩短。 */
+    public boolean isLongPress() {
+        return ClickLogic.isLongPress(durationMs, xs, ys);
+    }
+
     /** 相对录制起点的结束时刻（ms）。 */
     public long endMs() {
         return startMs + durationMs;

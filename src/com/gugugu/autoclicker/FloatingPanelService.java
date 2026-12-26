@@ -58,6 +58,8 @@ public class FloatingPanelService extends Service {
 
     /** 一轮复现结束到下一轮开始之间的间隔。 */
     private static final long REPLAY_LOOP_GAP_MS = 300L;
+    /** 复现第一步前的缓冲：等录制浮层彻底退场、输入焦点落回目标应用再注入。 */
+    private static final long REPLAY_FIRST_DELAY_MS = 180L;
     /** 手势回调兜底超时余量：超过 duration + 这个值还没回调就当作完成，避免调度卡死。 */
     private static final long GESTURE_TIMEOUT_EXTRA_MS = 800L;
 
@@ -687,6 +689,21 @@ public class FloatingPanelService extends Service {
         try {
             wm.removeView(view);
         } catch (Throwable ignored) {
+        }
+    }
+
+    /** 同步立即摘除浮层：removeView 是异步的，紧接着要注入手势时可能被还没退场的旧浮层吃掉。 */
+    private void removeImmediately(View view) {
+        if (view == null) {
+            return;
+        }
+        try {
+            wm.removeViewImmediate(view);
+        } catch (Throwable t) {
+            try {
+                wm.removeView(view);
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -1861,7 +1878,15 @@ public class FloatingPanelService extends Service {
             return false;
         }
         recording = false;
-        removeSafely(recordView);
+        if (recordView != null && recordLp != null) {
+            // 先让触摸板不拦触摸再摘除：即使输入系统晚一拍才确认窗口消失，注入的手势也会穿透到下面应用
+            try {
+                recordLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                wm.updateViewLayout(recordView, recordLp);
+            } catch (Throwable ignored) {
+            }
+        }
+        removeImmediately(recordView);
         recordView = null;
         recordSurface = null;
         recordBarText = null;
@@ -1942,7 +1967,8 @@ public class FloatingPanelService extends Service {
                 + " · 倍率 " + ClickLogic.formatSpeed(replaySpeed));
         toast("开始复现：" + replayScript.summary() + " · " + ClickLogic.formatRepeat(repeat)
                 + " · " + ClickLogic.formatSpeed(replaySpeed));
-        scheduleReplayStep(0L);
+        // 不立刻注射第一步：等浮层退场、焦点回落，否则第一步（尤其只录了一步长按时）会被自己刚摘掉的触摸板吞掉
+        scheduleReplayStep(REPLAY_FIRST_DELAY_MS);
     }
 
     private void scheduleReplayStep(long delay) {
@@ -1974,10 +2000,9 @@ public class FloatingPanelService extends Service {
         awaitingReplay = true;
         float[] xs = replayScript.mappedXs(g, screenW);
         float[] ys = replayScript.mappedYs(g, screenH);
-        int scaled = ClickLogic.scaleDuration(g.durationMs, replaySpeed);
-        // 高速倍率下把单击压得太短，有些应用会当成没点到：单击保底 DEFAULT_TAP_MS
-        final int playDurationMs = g.isTap()
-                ? Math.max(scaled, (int) ClickAccessibilityService.DEFAULT_TAP_MS) : scaled;
+        // 长按保持录制时的按住时长（按倍率缩短后就不再是长按）；单击保底 36 ms；其余按倍率缩放
+        final int playDurationMs = ClickLogic.replayDuration(
+                g.durationMs, g.isLongPress(), g.isTap(), replaySpeed);
         boolean ok = svc.gesturePath(xs, ys, playDurationMs, new Runnable() {
             @Override
             public void run() {

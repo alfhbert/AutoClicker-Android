@@ -656,6 +656,28 @@ public class SelfTest {
         eq("倍率 非法入参按1×", 60, ClickLogic.scaleDuration(60, 7));
         eq("倍率 慢放不缩到0", 1, ClickLogic.scaleDuration(1, 100));
 
+        // ---- 长按判定 + 复现时长：长按不能被倍率压短 ----
+        eq("长按 单点800ms是长按", true, ClickLogic.isLongPress(800, new int[]{100}, new int[]{200}));
+        eq("长按 边界499ms不算", false, ClickLogic.isLongPress(499, new int[]{100}, new int[]{200}));
+        eq("长按 边界500ms算", true, ClickLogic.isLongPress(500, new int[]{100}, new int[]{200}));
+        eq("长按 抖动≤16px仍算长按", true, ClickLogic.isLongPress(900, new int[]{100, 110, 90}, new int[]{200, 210, 195}));
+        eq("长按 移动17px不算长按", false, ClickLogic.isLongPress(900, new int[]{100, 117}, new int[]{200, 200}));
+        eq("长按 滑动不算长按", false, ClickLogic.isLongPress(900, new int[]{100, 400}, new int[]{200, 200}));
+        eq("长按 空路径不算", false, ClickLogic.isLongPress(900, new int[0], new int[0]));
+        eq("长按 手势对象800ms", true, new RecordedGesture(0L, 800, new int[]{50}, new int[]{60}).isLongPress());
+        eq("长按 手势对象短按不是", false, new RecordedGesture(0L, 120, new int[]{50}, new int[]{60}).isLongPress());
+
+        eq("复现时长 长按800ms@2×保持800", 800, ClickLogic.replayDuration(800, true, true, 200));
+        eq("复现时长 长按800ms@5×保持800", 800, ClickLogic.replayDuration(800, true, true, 500));
+        eq("复现时长 长按800ms@0.5×变1600", 1600, ClickLogic.replayDuration(800, true, true, 50));
+        eq("复现时长 抖动长按1000ms@3×保持1000", 1000, ClickLogic.replayDuration(1000, true, false, 300));
+        eq("复现时长 单击60ms@5×保底36", 36, ClickLogic.replayDuration(60, false, true, 500));
+        eq("复现时长 单击60ms@2×保底36", 36, ClickLogic.replayDuration(60, false, true, 200));
+        eq("复现时长 单击20ms@1×保底36", 36, ClickLogic.replayDuration(20, false, true, 100));
+        eq("复现时长 单击100ms@2×变50", 50, ClickLogic.replayDuration(100, false, true, 200));
+        eq("复现时长 滑动1000ms@2×变500", 500, ClickLogic.replayDuration(1000, false, false, 200));
+        eq("复现时长 滑动100ms@5×变20", 20, ClickLogic.replayDuration(100, false, false, 500));
+
         System.out.println();
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");
         if (failed > 0) {
