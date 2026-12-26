@@ -284,6 +284,11 @@ public final class ClickLogic {
         return String.format(Locale.US, "滑动 %.1fs", play / 1000.0);
     }
 
+    /** 录制透传：刚录下的手势原样注入给下面应用时的按住/滑动时长（100% 不缩放；单击保底 36 ms）。 */
+    public static int passThroughDuration(int durationMs, boolean longPress, boolean singlePoint) {
+        return replayDuration(durationMs, longPress, singlePoint, 100);
+    }
+
     /** 按倍率缩放两拍之间的间隔（ms）：可以为 0，不会为负。 */
     public static long scaleGap(long gapMs, int speedPercent) {
         if (gapMs <= 0L) {

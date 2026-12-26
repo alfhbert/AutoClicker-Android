@@ -206,7 +206,7 @@ public class SettingsActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Throwable t) {
-            return "3.0.3";
+            return "3.0.4";
         }
     }
 }

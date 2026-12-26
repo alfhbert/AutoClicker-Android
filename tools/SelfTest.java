@@ -693,6 +693,12 @@ public class SelfTest {
         eq("复现标签 点击", "点击", ClickLogic.replayStepLabel(60, false, true, 100));
         eq("复现标签 滑动1000ms@2×", "滑动 0.5s", ClickLogic.replayStepLabel(1000, false, false, 200));
 
+        // ---- 录制透传时长：不缩放、单击保底 ----
+        eq("透传 点击120ms 原样", 120, ClickLogic.passThroughDuration(120, false, true));
+        eq("透传 点击10ms 保底36", 36, ClickLogic.passThroughDuration(10, false, true));
+        eq("透传 长按800ms 原样", 800, ClickLogic.passThroughDuration(800, true, true));
+        eq("透传 滑动1500ms 原样", 1500, ClickLogic.passThroughDuration(1500, false, false));
+
         System.out.println();
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");
         if (failed > 0) {
