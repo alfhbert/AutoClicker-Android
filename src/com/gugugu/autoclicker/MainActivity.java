@@ -15,11 +15,17 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.text.InputType;
 import android.text.TextUtils;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import java.util.Locale;
 
 public class MainActivity extends Activity {
 
@@ -59,6 +65,11 @@ public class MainActivity extends Activity {
     private TextView tvSpeed;
     private View rowRepeat;
     private View rowSpeed;
+    /** 倍率 −/＋ 按住连发：长按 420 ms 后每 70 ms 走一步 0.05×；短按仍由 OnClickListener 走一步。 */
+    private static final long SPEED_REPEAT_DELAY_MS = 420L;
+    private static final long SPEED_REPEAT_INTERVAL_MS = 70L;
+    private int speedRepeatDir;
+    private boolean speedRepeatFired;
     private int pendingAction = DELAY_NONE;
     /** 倒计时期间要显示的动作名：连点 / 录制 / 复现。 */
     private String pendingLabel = "";
@@ -155,8 +166,19 @@ public class MainActivity extends Activity {
         btnRerecord.setOnClickListener(v -> onRerecordClicked());
         findViewById(R.id.btn_repeat_minus).setOnClickListener(v -> changeRepeat(-1));
         findViewById(R.id.btn_repeat_plus).setOnClickListener(v -> changeRepeat(1));
-        findViewById(R.id.btn_speed_minus).setOnClickListener(v -> changeSpeed(-1));
-        findViewById(R.id.btn_speed_plus).setOnClickListener(v -> changeSpeed(1));
+        findViewById(R.id.btn_speed_minus).setOnClickListener(v -> {
+            if (!speedRepeatFired) {
+                changeSpeed(-1);
+            }
+        });
+        findViewById(R.id.btn_speed_plus).setOnClickListener(v -> {
+            if (!speedRepeatFired) {
+                changeSpeed(1);
+            }
+        });
+        findViewById(R.id.btn_speed_minus).setOnTouchListener(speedHoldTouch(-1));
+        findViewById(R.id.btn_speed_plus).setOnTouchListener(speedHoldTouch(1));
+        tvSpeed.setOnClickListener(v -> showSpeedDialog());
 
         refreshReadiness();
         refreshRecordUi();
@@ -203,6 +225,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         uiHandler.removeCallbacks(uiTick);
+        uiHandler.removeCallbacks(speedRepeatTask);
     }
 
     // ---------------------------------------------------------------- 状态与下限显示
@@ -379,10 +402,69 @@ public class MainActivity extends Activity {
         refreshRecordUi();
     }
 
+    /** −/＋ 每次 0.05×（0.50×～5.00×）；要 1.12× 这种细调点倍率数值直接输。 */
     private void changeSpeed(int dir) {
         int sp = ClickLogic.stepSpeed(AppConfig.getRecordSpeed(this), dir);
         AppConfig.setRecordSpeed(this, sp);
         refreshRecordUi();
+    }
+
+    private final Runnable speedRepeatTask = new Runnable() {
+        @Override
+        public void run() {
+            speedRepeatFired = true;
+            AppConfig.setRecordSpeed(MainActivity.this, AppConfig.getRecordSpeed(MainActivity.this)
+                    + speedRepeatDir * ClickLogic.SPEED_STEP);
+            refreshRecordUi();
+            uiHandler.postDelayed(this, SPEED_REPEAT_INTERVAL_MS);
+        }
+    };
+
+    /** −/＋ 按住连发（返回 false 让按钮自己继续派发点击：短按 = 普通点击走一步）。 */
+    private View.OnTouchListener speedHoldTouch(int dir) {
+        return (v, e) -> {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) {
+                speedRepeatFired = false;
+                speedRepeatDir = dir;
+                uiHandler.removeCallbacks(speedRepeatTask);
+                uiHandler.postDelayed(speedRepeatTask, SPEED_REPEAT_DELAY_MS);
+            } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                uiHandler.removeCallbacks(speedRepeatTask);
+            }
+            return false;
+        };
+    }
+
+    /** 点倍率数值：弹窗精确输入（如 1.12），范围 0.50×～5.00×。 */
+    private void showSpeedDialog() {
+        final EditText et = new EditText(this);
+        et.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        et.setHint("0.50 ~ 5.00，如 1.12");
+        et.setText(String.format(Locale.US, "%.2f", AppConfig.getRecordSpeed(this) / 100.0));
+        et.setSelectAllOnFocus(true);
+        int pad = (int) (20 * getResources().getDisplayMetrics().density);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(pad, pad / 2, pad, 0);
+        box.addView(et);
+        try {
+            new AlertDialog.Builder(this)
+                    .setTitle("复现倍率（0.50×～5.00×）")
+                    .setView(box)
+                    .setPositiveButton("确定", (d, w) -> {
+                        int sp = ClickLogic.parseSpeed(et.getText().toString());
+                        if (sp <= 0) {
+                            Toast.makeText(this, "倍率填 0.50～5.00 之间的数，如 1.12", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        AppConfig.setRecordSpeed(this, sp);
+                        refreshRecordUi();
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "打不开倍率输入框", Toast.LENGTH_SHORT).show();
+        }
     }
 
     /** 先退到后台（回到上一个应用/桌面），SWITCH_DELAY_MS 后再让服务按动作开始连点/录制/复现。 */
@@ -653,7 +735,7 @@ public class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Throwable t) {
-            return "4.0.3";
+            return "4.1.0";
         }
     }
 

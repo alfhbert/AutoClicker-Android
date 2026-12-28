@@ -1,5 +1,6 @@
 package com.gugugu.autoclicker;
 
+import android.app.AlertDialog;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -18,6 +19,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.provider.Settings;
 import android.view.Gravity;
@@ -27,12 +29,14 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
+import java.util.Locale;
 
 /**
  * 悬浮控制面板：悬浮球 + 准星 + 设置面板，并驱动点击循环。
@@ -149,9 +153,9 @@ public class FloatingPanelService extends Service {
         }
         int idx = Math.max(0, Math.min(replayIndex, replayScript.count() - 1));
         RecordedGesture g = replayScript.gestureAt(idx);
-        boolean longPress = g.isLongPress(touchSlop);
+        boolean longPress = g.isLongPress(touchSlop, lpDetectMinMs());
         return ClickLogic.replayStepLabel(g.durationMs, longPress, g.isTap(), replaySpeed,
-                ViewConfiguration.getLongPressTimeout());
+                lpThresholdMs());
     }
 
     /** 由主界面或通知栏触发：关闭整个悬浮窗服务（球、准星、面板一起消失）。 */
@@ -304,6 +308,11 @@ public class FloatingPanelService extends Service {
     private TextView btnSpeedMinus;
     private TextView btnSpeedPlus;
     private TextView tvSpeed;
+    /** 倍率 −/＋ 按住连发：长按 420 ms 后每 70 ms 走一步 0.05×；短按仍由 OnClickListener 走一步。 */
+    private static final long SPEED_REPEAT_DELAY_MS = 420L;
+    private static final long SPEED_REPEAT_INTERVAL_MS = 70L;
+    private int speedRepeatDir;
+    private boolean speedRepeatFired;
     private TextView btnRerecord;
 
     private View ballView;
@@ -983,8 +992,19 @@ public class FloatingPanelService extends Service {
         btnRerecord = panelView.findViewById(R.id.btn_rerecord);
         btnRepeatMinus.setOnClickListener(v -> changeRepeat(-1));
         btnRepeatPlus.setOnClickListener(v -> changeRepeat(1));
-        btnSpeedMinus.setOnClickListener(v -> changeSpeed(-1));
-        btnSpeedPlus.setOnClickListener(v -> changeSpeed(1));
+        btnSpeedMinus.setOnClickListener(v -> {
+            if (!speedRepeatFired) {
+                changeSpeed(-1);
+            }
+        });
+        btnSpeedPlus.setOnClickListener(v -> {
+            if (!speedRepeatFired) {
+                changeSpeed(1);
+            }
+        });
+        btnSpeedMinus.setOnTouchListener(speedHoldTouch(-1));
+        btnSpeedPlus.setOnTouchListener(speedHoldTouch(1));
+        tvSpeed.setOnClickListener(v -> showSpeedDialog());
         btnRerecord.setOnClickListener(v -> onRerecordPressed());
         script = AppConfig.getRecordScript(this);
         repeat = AppConfig.getRecordRepeat(this);
@@ -1593,12 +1613,81 @@ public class FloatingPanelService extends Service {
         toast("复现次数：" + ClickLogic.formatRepeat(repeat));
     }
 
-    /** 面板的复现倍率：−/＋ 切档（0.5× / 1× / 1.5× / 2× / 3× / 5×）。 */
+    /** 面板的复现倍率：−/＋ 每次 0.05×（0.50×～5.00×）；要 1.12× 这种细调点倍率数值直接输。 */
     private void changeSpeed(int dir) {
-        speed = ClickLogic.stepSpeed(AppConfig.getRecordSpeed(this), dir);
+        applySpeed(ClickLogic.stepSpeed(AppConfig.getRecordSpeed(this), dir), true);
+    }
+
+    /** 写入倍率：钳到 0.50×～5.00×，存配置并刷新标签。 */
+    private void applySpeed(int sp, boolean showToast) {
+        speed = ClickLogic.clampSpeed(sp);
         AppConfig.setRecordSpeed(this, speed);
         updateRecordLabels();
-        toast("复现倍率：" + ClickLogic.formatSpeed(speed));
+        if (showToast) {
+            toast("复现倍率：" + ClickLogic.formatSpeed(speed));
+        }
+    }
+
+    private final Runnable speedRepeatTask = new Runnable() {
+        @Override
+        public void run() {
+            speedRepeatFired = true;
+            applySpeed(AppConfig.getRecordSpeed(FloatingPanelService.this)
+                    + speedRepeatDir * ClickLogic.SPEED_STEP, false);
+            handler.postDelayed(this, SPEED_REPEAT_INTERVAL_MS);
+        }
+    };
+
+    /** −/＋ 按住连发（返回 false 让按钮自己继续派发点击：短按 = 普通点击走一步）。 */
+    private View.OnTouchListener speedHoldTouch(int dir) {
+        return (v, e) -> {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) {
+                speedRepeatFired = false;
+                speedRepeatDir = dir;
+                handler.removeCallbacks(speedRepeatTask);
+                handler.postDelayed(speedRepeatTask, SPEED_REPEAT_DELAY_MS);
+            } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                handler.removeCallbacks(speedRepeatTask);
+            }
+            return false;
+        };
+    }
+
+    /** 点倍率数值：弹窗精确输入（如 1.12），范围 0.50×～5.00×。 */
+    private void showSpeedDialog() {
+        final EditText et = new EditText(this);
+        et.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        et.setHint("0.50 ~ 5.00，如 1.12");
+        et.setText(String.format(Locale.US, "%.2f", AppConfig.getRecordSpeed(this) / 100.0));
+        et.setSelectAllOnFocus(true);
+        int pad = (int) (20 * getResources().getDisplayMetrics().density);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(pad, pad / 2, pad, 0);
+        box.addView(et);
+        try {
+            AlertDialog dlg = new AlertDialog.Builder(this)
+                    .setTitle("复现倍率（0.50×～5.00×）")
+                    .setView(box)
+                    .setPositiveButton("确定", (d, w) -> {
+                        int sp = ClickLogic.parseSpeed(et.getText().toString());
+                        if (sp <= 0) {
+                            toast("倍率填 0.50～5.00 之间的数，如 1.12");
+                            return;
+                        }
+                        applySpeed(sp, true);
+                    })
+                    .setNegativeButton("取消", null)
+                    .create();
+            if (dlg.getWindow() != null) {
+                dlg.getWindow().setType(Build.VERSION.SDK_INT >= 26
+                        ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                        : WindowManager.LayoutParams.TYPE_PHONE);
+            }
+            dlg.show();
+        } catch (Throwable t) {
+            toast("打不开倍率输入框");
+        }
     }
 
     // ---- 模式 / 主开关 / 频率折叠
@@ -1973,7 +2062,7 @@ public class FloatingPanelService extends Service {
         if (passEngine.isLocked()) {
             msg += " · 补发中…";
         } else if (!recorded.isEmpty()) {
-            msg += " · " + recorded.get(recorded.size() - 1).kindLabel(touchSlop);
+            msg += " · " + recorded.get(recorded.size() - 1).kindLabel(touchSlop, lpDetectMinMs());
         }
         recordBarText.setText(msg);
     }
@@ -2029,7 +2118,7 @@ public class FloatingPanelService extends Service {
             applyPassOp(passEngine.onDispatchFailed());
             return;
         }
-        boolean longPress = g.isLongPress(touchSlop);
+        boolean longPress = g.isLongPress(touchSlop, lpDetectMinMs());
         float[] xs;
         float[] ys;
         if (longPress) {
@@ -2167,14 +2256,17 @@ public class FloatingPanelService extends Service {
         updateBallForState();
         updateRecordLabels();
         applyToggleStyle();
-        int lpTh = ViewConfiguration.getLongPressTimeout();
+        int lpTh = lpThresholdMs();
+        int lpMeasured = AppConfig.getLongPressMeasuredMs(this);
         String lpWarn = longPressFlooredAt(replaySpeed)
                 ? " · 长按按安全下限 " + ClickLogic.longPressSafeMin(lpTh)
-                + " ms（系统长按阈值 " + lpTh + " ms，长按最低保底 "
+                + " ms（长按边界 " + lpTh + " ms，最低保底 "
                 + ClickLogic.LONG_PRESS_MIN_SAFE_MS + " ms）" : "";
         EventLog.add("复现开始", replayScript.summary() + " · 重复 " + ClickLogic.formatRepeat(repeat)
                 + " · 倍率 " + ClickLogic.formatSpeed(replaySpeed)
-                + " · 系统长按阈值 " + lpTh + " ms" + lpWarn);
+                + " · 长按边界 " + lpTh + " ms（系统 " + ViewConfiguration.getLongPressTimeout()
+                + (lpMeasured > 0 ? " / 实测 " + lpMeasured : "") + "）· 长按下限 "
+                + ClickLogic.longPressSafeMin(lpTh) + " ms" + lpWarn);
         toast("开始复现：" + replayScript.summary() + " · " + ClickLogic.formatRepeat(repeat)
                 + " · " + ClickLogic.formatSpeed(replaySpeed) + lpWarn);
         // 不立刻注射第一步：等浮层退场、焦点回落，否则第一步（尤其只录了一步长按时）会被自己刚摘掉的触摸板吞掉
@@ -2209,7 +2301,7 @@ public class FloatingPanelService extends Service {
         replayWaitToken = token;
         awaitingReplay = true;
         // 长按按设备 touch slop 判定（按住时手指的轻微抖动不算移动）
-        boolean longPress = g.isLongPress(touchSlop);
+        boolean longPress = g.isLongPress(touchSlop, lpDetectMinMs());
         float[] xs;
         float[] ys;
         if (longPress) {
@@ -2222,9 +2314,9 @@ public class FloatingPanelService extends Service {
         }
         // 整条时间轴按倍率同比例缩放；唯一例外是长按有「安全下限」= 系统长按阈值 + 100 ms 余量
         // （按比例缩到阈值附近/以下时，目标应用会把长按当点击：图片被点开、二级菜单不出来）
-        final int lpThresholdMs = ViewConfiguration.getLongPressTimeout();
+        final int lpTh = lpThresholdMs();
         final int playDurationMs = ClickLogic.replayDuration(
-                g.durationMs, longPress, g.isTap(), replaySpeed, lpThresholdMs);
+                g.durationMs, longPress, g.isTap(), replaySpeed, lpTh);
         boolean ok = svc.gesturePath(xs, ys, playDurationMs, new Runnable() {
             @Override
             public void run() {
@@ -2257,10 +2349,10 @@ public class FloatingPanelService extends Service {
         }
         // 逐步落日志：每一轮每一步实际注入的是什么形式、按住多久、落在哪，导出日志可查
         String stepNote = longPress
-                ? ClickLogic.longPressFloorNote(g.durationMs, replaySpeed, lpThresholdMs) : "";
+                ? ClickLogic.longPressFloorNote(g.durationMs, replaySpeed, lpTh) : "";
         EventLog.add("复现步骤", "第 " + (replayLoop + 1) + (repeat > 0 ? "/" + repeat : "/∞") + " 轮"
                 + " · 第 " + (replayIndex + 1) + "/" + n + " 步 · "
-                + ClickLogic.replayStepLabel(g.durationMs, longPress, g.isTap(), replaySpeed, lpThresholdMs)
+                + ClickLogic.replayStepLabel(g.durationMs, longPress, g.isTap(), replaySpeed, lpTh)
                 + " · 按住 " + playDurationMs + " ms · (" + Math.round(xs[0]) + "," + Math.round(ys[0]) + ")"
                 + (stepNote.isEmpty() ? "" : " · " + stepNote));
         updateRecordLabels();
@@ -2294,15 +2386,30 @@ public class FloatingPanelService extends Service {
         updateRecordLabels();
     }
 
+    /**
+     * 本机「长按边界」有效阈值（ms）：系统阈值 ViewConfiguration.getLongPressTimeout()
+     * 与设置页「长按边界测算」的实测值（AppConfig.getLongPressMeasuredMs）取大者。
+     */
+    private int lpThresholdMs() {
+        return ClickLogic.longPressThreshold(ViewConfiguration.getLongPressTimeout(),
+                AppConfig.getLongPressMeasuredMs(this));
+    }
+
+    /** 录制/判定「按住多久算长按」的边界（ms），与 lpThresholdMs 配套。 */
+    private int lpDetectMinMs() {
+        return ClickLogic.longPressDetectMin(lpThresholdMs());
+    }
+
     /** 按这个倍率播，脚本里的长按有没有哪一步会撞到安全下限（按比例算低于 系统阈值 + 余量，会被抬到安全下限）。 */
     private boolean longPressFlooredAt(int speedPercent) {
         if (replayScript == null) {
             return false;
         }
-        int th = ViewConfiguration.getLongPressTimeout();
+        int th = lpThresholdMs();
+        int detect = lpDetectMinMs();
         for (int i = 0; i < replayScript.count(); i++) {
             RecordedGesture g = replayScript.gestureAt(i);
-            if (!g.isLongPress(touchSlop)) {
+            if (!g.isLongPress(touchSlop, detect)) {
                 continue;
             }
             if (ClickLogic.longPressFloored(g.durationMs, speedPercent, th)) {

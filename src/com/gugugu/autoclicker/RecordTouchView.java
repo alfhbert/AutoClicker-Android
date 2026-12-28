@@ -148,7 +148,7 @@ public class RecordTouchView extends View {
                 multi = false;
                 ptCount = 0;
                 if (listener != null) {
-                    if (!movedBeyondSlop && (t - downT) >= ClickLogic.LONG_PRESS_MIN_MS) {
+                    if (!movedBeyondSlop && (t - downT) >= longPressDetectMinMs()) {
                         // 系统在长按中途取消了触摸流（弹窗/手势接管等）：手指确实按住不动够久，仍记成一条长按，别丢步
                         listener.onUp(lastX, lastY, t);
                     } else {
@@ -194,10 +194,18 @@ public class RecordTouchView extends View {
         return ViewConfiguration.get(getContext()).getScaledTouchSlop();
     }
 
+    /** 本机长按边界（ms）：系统长按阈值与设置页「长按边界测算」的实测值取大者，再取录制判定边界。 */
+    private int longPressDetectMinMs() {
+        return ClickLogic.longPressDetectMin(ClickLogic.longPressThreshold(
+                ViewConfiguration.getLongPressTimeout(),
+                AppConfig.getLongPressMeasuredMs(getContext())));
+    }
+
     private void drawGesture(Canvas canvas, RecordedGesture g, int index, float d) {
         int n = g.pointCount();
         int slop = slopPx();
-        if (g.isLongPress(slop)) {
+        int detect = longPressDetectMinMs();
+        if (g.isLongPress(slop, detect)) {
             // 长按：双圈 + 标注按住时长，一眼能和普通点击区分开
             float x = g.xs[0];
             float y = g.ys[0];
@@ -205,7 +213,7 @@ public class RecordTouchView extends View {
             canvas.drawCircle(x, y, 20f * d, ring);
             canvas.drawCircle(x, y, 28f * d, ring);
             canvas.drawText(String.valueOf(index), x, y + 4f * d, num);
-            canvas.drawText(g.kindLabel(slop), x, y + 46f * d, num);
+            canvas.drawText(g.kindLabel(slop, detect), x, y + 46f * d, num);
             return;
         }
         if (n == 1) {

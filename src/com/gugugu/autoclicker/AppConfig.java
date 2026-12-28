@@ -23,6 +23,7 @@ public final class AppConfig {
     private static final String K_RECORD_SPEED = "record_speed";
     private static final String K_RUN_MODE = "run_mode";
     private static final String K_RATE_COLLAPSED = "rate_collapsed";
+    private static final String K_LP_MEASURED = "lp_measured_ms";
 
     /** 模式：连点（悬浮准星连点） */
     public static final int MODE_CLICK = 0;
@@ -182,13 +183,22 @@ public final class AppConfig {
         sp(c).edit().putInt(K_RECORD_REPEAT, ClickLogic.clampRepeat(v)).apply();
     }
 
-    /** 复现播放倍率（百分比，档位见 ClickLogic.SPEED_STEPS），默认 100 = 1×。 */
+    /** 复现播放倍率（百分比整数，1 = 0.01×，范围见 ClickLogic.SPEED_MIN/SPEED_MAX），默认 100 = 1×。 */
     public static int getRecordSpeed(Context c) {
         return ClickLogic.clampSpeed(sp(c).getInt(K_RECORD_SPEED, ClickLogic.SPEED_DEFAULT));
     }
 
     public static void setRecordSpeed(Context c, int v) {
         sp(c).edit().putInt(K_RECORD_SPEED, ClickLogic.clampSpeed(v)).apply();
+    }
+
+    /** 设置页「长按边界测算」实测出来的长按反应耗时（ms）；没测过是 0。 */
+    public static int getLongPressMeasuredMs(Context c) {
+        return Math.max(0, sp(c).getInt(K_LP_MEASURED, 0));
+    }
+
+    public static void setLongPressMeasuredMs(Context c, int v) {
+        sp(c).edit().putInt(K_LP_MEASURED, Math.max(0, v)).apply();
     }
 
     /** 当前模式：MODE_CLICK（连点模式）或 MODE_RECORD（录制模式），默认连点模式。 */

@@ -6,12 +6,19 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.Settings;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -33,6 +40,7 @@ public class SettingsActivity extends Activity {
     private TextView tvVersion;
     private TextView tvDevice;
     private TextView tvResetSub;
+    private TextView tvLpProbeSub;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -48,6 +56,7 @@ public class SettingsActivity extends Activity {
         tvVersion = findViewById(R.id.tv_version);
         tvDevice = findViewById(R.id.tv_device);
         tvResetSub = findViewById(R.id.tv_reset_sub);
+        tvLpProbeSub = findViewById(R.id.tv_lp_probe_sub);
 
         findViewById(R.id.btn_back).setOnClickListener(v -> finish());
         findViewById(R.id.row_access).setOnClickListener(v -> openAccessibilitySettings());
@@ -55,6 +64,7 @@ public class SettingsActivity extends Activity {
         findViewById(R.id.row_battery).setOnClickListener(v -> requestIgnoreBattery());
         findViewById(R.id.row_export_log).setOnClickListener(v -> exportLog());
         findViewById(R.id.row_reset_floor).setOnClickListener(v -> confirmResetFloor());
+        findViewById(R.id.row_lp_probe).setOnClickListener(v -> showLongPressProbeDialog());
 
         tvVersion.setText("v" + versionName());
         tvDevice.setText(Build.MANUFACTURER + " " + Build.MODEL + " · Android "
@@ -90,6 +100,104 @@ public class SettingsActivity extends Activity {
 
         int floor = AppConfig.getDeviceFloor(this);
         tvResetSub.setText("当前运行下限 " + floor + " ms，点这里恢复成 5 ms 重新自适应");
+        if (tvLpProbeSub != null) {
+            tvLpProbeSub.setText(probeText());
+        }
+    }
+
+    /** 「长按边界」摘要：系统阈值 + 实测 → 长按边界 → 复现长按下限。 */
+    private String probeText() {
+        int sys = ViewConfiguration.getLongPressTimeout();
+        int measured = AppConfig.getLongPressMeasuredMs(this);
+        int th = ClickLogic.longPressThreshold(sys, measured);
+        int floor = ClickLogic.longPressSafeMin(th);
+        return "系统阈值 " + sys + " ms"
+                + (measured > 0 ? " · 实测 " + measured + " ms" : " · 实测未测")
+                + " → 长按边界 " + th + " ms · 复现长按下限 " + floor + " ms";
+    }
+
+    /**
+     * 长按边界测算：按住探针不放，系统判定为「长按」那一刻的耗时就是实测的长按反应。
+     * 实测值（多次取最快）会和系统阈值取大者作为长按边界；复现时长按按住时长永不低于「边界 + 100 ms，且 ≥ 500 ms」。
+     */
+    private void showLongPressProbeDialog() {
+        final int sys = ViewConfiguration.getLongPressTimeout();
+        final float d = getResources().getDisplayMetrics().density;
+        final int pad = (int) (20 * d);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(pad, (int) (10 * d), pad, 0);
+
+        TextView info = new TextView(this);
+        info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        info.setTextColor(0xFF93A1AE);
+        info.setLineSpacing(0f, 1.15f);
+        info.setText("系统长按阈值 " + sys + " ms。\n按住下面的区域不动，系统判定「长按」的那一刻会显示实测耗时（多次取最快的一次作为实测值）。\n复现时长按按住时长永不低于：长按边界 + 100 ms，且不低于 500 ms。");
+        box.addView(info);
+
+        final TextView result = new TextView(this);
+        result.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        result.setTextColor(0xFF35E0B0);
+        result.setPadding(0, (int) (10 * d), 0, 0);
+        result.setText(probeText());
+        box.addView(result);
+
+        final TextView probe = new TextView(this);
+        probe.setGravity(Gravity.CENTER);
+        probe.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        probe.setTextColor(0xFF0E1518);
+        probe.setTypeface(Typeface.DEFAULT_BOLD);
+        probe.setBackgroundResource(R.drawable.bg_btn_primary);
+        probe.setText("按住这里测长按");
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, (int) (56 * d));
+        plp.topMargin = (int) (12 * d);
+        probe.setLayoutParams(plp);
+        box.addView(probe);
+
+        final boolean[] fired = new boolean[1];
+        final long[] downAt = new long[1];
+        probe.setOnTouchListener((v, e) -> {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) {
+                fired[0] = false;
+                downAt[0] = SystemClock.uptimeMillis();
+                probe.setText("继续按住…");
+            } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                probe.setText("按住这里测长按");
+                if (!fired[0]) {
+                    long held = SystemClock.uptimeMillis() - downAt[0];
+                    result.setText("按住 " + held + " ms 就松手了，还没到长按（系统阈值 " + sys + " ms）——再按久一点");
+                }
+            }
+            return false;
+        });
+        probe.setOnLongClickListener(v -> {
+            fired[0] = true;
+            long got = Math.max(1L, SystemClock.uptimeMillis() - downAt[0]);
+            probe.setText("按住这里测长按");
+            int old = AppConfig.getLongPressMeasuredMs(this);
+            int best = old > 0 ? (int) Math.min(old, got) : (int) got;
+            AppConfig.setLongPressMeasuredMs(this, best);
+            int th = ClickLogic.longPressThreshold(sys, best);
+            int floor = ClickLogic.longPressSafeMin(th);
+            result.setText("实测 " + got + " ms → 长按边界 " + th + " ms → 复现长按下限 " + floor + " ms");
+            EventLog.add("长按边界", "实测 " + got + " ms · 系统阈值 " + sys + " ms → 长按边界 "
+                    + th + " ms · 复现长按下限 " + floor + " ms");
+            refreshState();
+            return true;
+        });
+
+        try {
+            new AlertDialog.Builder(this)
+                    .setTitle("长按边界测算")
+                    .setView(box)
+                    .setNegativeButton("关闭", null)
+                    .show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "打不开测算窗口", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void confirmResetFloor() {
@@ -206,7 +314,7 @@ public class SettingsActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Throwable t) {
-            return "4.0.3";
+            return "4.1.0";
         }
     }
 }

@@ -45,9 +45,19 @@ public final class RecordedGesture {
         return ClickLogic.isLongPress(durationMs, xs, ys, slopPx);
     }
 
+    /** 长按判定（带本机「长按边界」minDurationMs：按住时长 ≥ 它才算长按，见 ClickLogic.longPressDetectMin）。 */
+    public boolean isLongPress(int slopPx, int minDurationMs) {
+        return ClickLogic.isLongPress(durationMs, xs, ys, slopPx, minDurationMs);
+    }
+
     /** 给录制状态条 / 触摸板看的简短标签：「长按 0.8s」/「点击」/「滑动」。 */
     public String kindLabel(int slopPx) {
-        if (isLongPress(slopPx)) {
+        return kindLabel(slopPx, ClickLogic.LONG_PRESS_MIN_MS);
+    }
+
+    /** 同上，带本机长按边界 minDurationMs。 */
+    public String kindLabel(int slopPx, int minDurationMs) {
+        if (isLongPress(slopPx, minDurationMs)) {
             return String.format(Locale.US, "长按 %.1fs", durationMs / 1000.0);
         }
         return isTap() ? "点击" : "滑动";

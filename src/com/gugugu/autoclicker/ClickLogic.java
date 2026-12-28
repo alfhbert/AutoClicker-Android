@@ -170,44 +170,76 @@ public final class ClickLogic {
 
     // ---------------------------------------------------------------- 复现倍率
 
-    /** 复现播放倍率刻度（百分比）：50 = 0.5× 慢放，100 = 原速 1×，500 = 5×。 */
-    static final int[] SPEED_STEPS = {50, 100, 150, 200, 300, 500};
+    /**
+     * 复现播放倍率（百分比整数，1 个单位 = 0.01×）：支持 0.50× ～ 5.00× 之间任意 0.01× 的取值，
+     * 可以细调成 1.12× 这种（不再只有 0.5×/1×/1.5×/2×/3×/5× 几档粗刻度——倍率一大，
+     * 长按被安全下限一抬，整条时间轴的比例就对不上了）。
+     */
+    public static final int SPEED_MIN = 50;
+    public static final int SPEED_MAX = 500;
     public static final int SPEED_DEFAULT = 100;
+    /** −/＋ 按钮一次的步进：0.05×；要更细（如 1.12×）直接点倍率数值输入。 */
+    public static final int SPEED_STEP = 5;
 
     public static int clampSpeed(int v) {
-        for (int s : SPEED_STEPS) {
-            if (s == v) {
-                return v;
-            }
+        if (v <= 0) {
+            return SPEED_DEFAULT;
         }
-        return SPEED_DEFAULT;
+        if (v < SPEED_MIN) {
+            return SPEED_MIN;
+        }
+        if (v > SPEED_MAX) {
+            return SPEED_MAX;
+        }
+        return v;
     }
 
-    /** 在倍率刻度间循环切换：+1 到下一档（5× 之后回到 0.5×），-1 反方向。 */
+    /** −/＋ 调倍率：每次 ±SPEED_STEP（0.05×），到 0.50× / 5.00× 边界停住。 */
     public static int stepSpeed(int current, int dir) {
-        int idx = 1; // 默认落在 1×
-        for (int i = 0; i < SPEED_STEPS.length; i++) {
-            if (SPEED_STEPS[i] == current) {
-                idx = i;
-                break;
-            }
-        }
-        int n = SPEED_STEPS.length;
-        int next = dir >= 0 ? (idx + 1) % n : (idx - 1 + n) % n;
-        return SPEED_STEPS[next];
+        int cur = clampSpeed(current);
+        return clampSpeed(dir >= 0 ? cur + SPEED_STEP : cur - SPEED_STEP);
     }
 
+    /** 倍率文本：100→「1×」、150→「1.5×」、112→「1.12×」、105→「1.05×」（最多两位小数）。 */
     public static String formatSpeed(int v) {
         int sp = clampSpeed(v);
         if (sp % 100 == 0) {
             return (sp / 100) + "×";
         }
-        int whole = sp / 100;
-        int frac = (sp % 100) / 10; // 刻度只有 50 / 150 带小数位
-        if (frac == 0) {
-            return (whole + 1) + "×";
+        if (sp % 10 == 0) {
+            return String.format(Locale.US, "%.1f×", sp / 100.0);
         }
-        return whole + "." + frac + "×";
+        return String.format(Locale.US, "%.2f×", sp / 100.0);
+    }
+
+    /**
+     * 解析用户输入的倍率文字（「1.12」「1.12×」「1.12x」）→ 百分比整数（112）。
+     * 非法或超出 0.50×～5.00× 返回 -1。
+     */
+    public static int parseSpeed(String text) {
+        if (text == null) {
+            return -1;
+        }
+        String s = text.trim();
+        if (s.endsWith("×") || s.endsWith("x") || s.endsWith("X")) {
+            s = s.substring(0, s.length() - 1).trim();
+        }
+        if (s.isEmpty()) {
+            return -1;
+        }
+        try {
+            double v = Double.parseDouble(s);
+            if (Double.isNaN(v) || Double.isInfinite(v) || v <= 0) {
+                return -1;
+            }
+            long pct = Math.round(v * 100.0);
+            if (pct < SPEED_MIN || pct > SPEED_MAX) {
+                return -1;
+            }
+            return (int) pct;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
 
     /** 按倍率缩放一条手势的时长（ms）：倍率越高越短，最少 1 ms。 */
@@ -252,7 +284,15 @@ public final class ClickLogic {
      * 只要按住期间手指没超过它，目标应用就不会把这次按住当滑动，长按一定会触发。
      */
     public static boolean isLongPress(int durationMs, int[] xs, int[] ys, int slopPx) {
-        if (durationMs < LONG_PRESS_MIN_MS || xs == null || ys == null
+        return isLongPress(durationMs, xs, ys, slopPx, LONG_PRESS_MIN_MS);
+    }
+
+    /**
+     * 同上，并指定「按住多久才算长按」的边界 minDurationMs（见 {@link #longPressDetectMin}）：
+     * 录到的手势只要按住时长 ≥ 长按边界就按长按记，复现时按长按的安全下限注入，不会退化成点击。
+     */
+    public static boolean isLongPress(int durationMs, int[] xs, int[] ys, int slopPx, int minDurationMs) {
+        if (durationMs < minDurationMs || xs == null || ys == null
                 || xs.length == 0 || xs.length != ys.length) {
             return false;
         }
@@ -271,8 +311,29 @@ public final class ClickLogic {
     }
 
     /**
-     * 长按复现的安全下限（ms）：max(系统长按阈值 thresholdMs + 安全余量, 绝对最低时长 {@link #LONG_PRESS_MIN_SAFE_MS})。
-     * 阈值取不到（<=0）时按 LONG_PRESS_TIMEOUT_FALLBACK_MS 估。
+     * 本机「长按边界」的有效阈值（ms）：系统长按阈值 ViewConfiguration.getLongPressTimeout()
+     * 与设置页「长按边界测算」实测出来的长按反应耗时（measuredMs，没测过传 0）取大者；
+     * 系统值取不到（<=0）时按 LONG_PRESS_TIMEOUT_FALLBACK_MS 估。
+     */
+    public static int longPressThreshold(int systemThresholdMs, int measuredMs) {
+        int th = systemThresholdMs > 0 ? systemThresholdMs : LONG_PRESS_TIMEOUT_FALLBACK_MS;
+        return Math.max(th, Math.max(0, measuredMs));
+    }
+
+    /**
+     * 录制时「这一条按住算不算长按」的边界（ms）：按住时长 ≥ 它就算长按。
+     * 取长按阈值（到了这个时长目标应用已经会弹长按），封顶 LONG_PRESS_MIN_MS（500）。
+     * 例：阈值 400 ms 的机器上按了 430 ms —— 目标应用其实已经触发长按了，这里也必须按长按记，
+     * 复现时才会按「不低于安全下限」的按住时长注入，而不是被倍率缩成一次点击。
+     */
+    public static int longPressDetectMin(int thresholdMs) {
+        int th = thresholdMs > 0 ? thresholdMs : LONG_PRESS_TIMEOUT_FALLBACK_MS;
+        return Math.min(th, LONG_PRESS_MIN_MS);
+    }
+
+    /**
+     * 长按复现的安全下限（ms）：max(长按边界 thresholdMs + 安全余量, 绝对最低时长 {@link #LONG_PRESS_MIN_SAFE_MS})。
+     * thresholdMs 传有效长按边界（见 {@link #longPressThreshold}：系统阈值与实测取大者）；取不到（<=0）时按 LONG_PRESS_TIMEOUT_FALLBACK_MS 估。
      * 光看系统阈值不够：有的系统把阈值报成 300 ms，而目标应用自己的长按判定仍是 400~500 ms，
      * 只算「阈值+余量」会落在目标应用的判定边缘（一轮成、下一轮败）。所以再加一个固定 500 ms 保底。
      */

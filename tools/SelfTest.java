@@ -590,27 +590,46 @@ public class SelfTest {
         eq("重复 文案×5", "×5", ClickLogic.formatRepeat(5));
         eq("重复 文案∞", "∞", ClickLogic.formatRepeat(0));
 
-        // ---- 复现倍率：档位 / 文案 / 时长与间隔缩放 ----
+        // ---- 复现倍率：0.50×～5.00× 任意 0.01× 细调 / 文案 / 时长与间隔缩放 ----
         eq("倍率 0.5×文案", "0.5×", ClickLogic.formatSpeed(50));
         eq("倍率 1×文案", "1×", ClickLogic.formatSpeed(100));
         eq("倍率 1.5×文案", "1.5×", ClickLogic.formatSpeed(150));
         eq("倍率 2×文案", "2×", ClickLogic.formatSpeed(200));
         eq("倍率 5×文案", "5×", ClickLogic.formatSpeed(500));
-        eq("倍率 非法值默认1×", 100, ClickLogic.clampSpeed(123));
+        eq("倍率 1.12×文案", "1.12×", ClickLogic.formatSpeed(112));
+        eq("倍率 1.05×文案", "1.05×", ClickLogic.formatSpeed(105));
+        eq("倍率 细调值123合法保留", 123, ClickLogic.clampSpeed(123));
         eq("倍率 0 非法默认1×", 100, ClickLogic.clampSpeed(0));
-        eq("倍率 1×→1.5×", 150, ClickLogic.stepSpeed(100, 1));
-        eq("倍率 5×→回0.5×", 50, ClickLogic.stepSpeed(500, 1));
-        eq("倍率 0.5×→反方向5×", 500, ClickLogic.stepSpeed(50, -1));
-        eq("倍率 1×→反方向0.5×", 50, ClickLogic.stepSpeed(100, -1));
+        eq("倍率 低于0.5×钳到0.5×", 50, ClickLogic.clampSpeed(20));
+        eq("倍率 高于5×钳到5×", 500, ClickLogic.clampSpeed(999));
+        eq("倍率 1×＋一步→1.05×", 105, ClickLogic.stepSpeed(100, 1));
+        eq("倍率 1×－一步→0.95×", 95, ClickLogic.stepSpeed(100, -1));
+        eq("倍率 5×＋到顶停住", 500, ClickLogic.stepSpeed(500, 1));
+        eq("倍率 0.5×－到底停住", 50, ClickLogic.stepSpeed(50, -1));
+        eq("倍率 4.98×＋一步到顶5×", 500, ClickLogic.stepSpeed(498, 1));
+        eq("解析倍率 1.12→112", 112, ClickLogic.parseSpeed("1.12"));
+        eq("解析倍率 1.12×→112", 112, ClickLogic.parseSpeed("1.12×"));
+        eq("解析倍率 1.12x→112", 112, ClickLogic.parseSpeed("1.12x"));
+        eq("解析倍率 前后空格→112", 112, ClickLogic.parseSpeed(" 1.12 "));
+        eq("解析倍率 0.5→50", 50, ClickLogic.parseSpeed("0.5"));
+        eq("解析倍率 5→500", 500, ClickLogic.parseSpeed("5"));
+        eq("解析倍率 0.49超范围→-1", -1, ClickLogic.parseSpeed("0.49"));
+        eq("解析倍率 5.01超范围→-1", -1, ClickLogic.parseSpeed("5.01"));
+        eq("解析倍率 非数字→-1", -1, ClickLogic.parseSpeed("abc"));
+        eq("解析倍率 空串→-1", -1, ClickLogic.parseSpeed(""));
+        eq("解析倍率 null→-1", -1, ClickLogic.parseSpeed(null));
+        eq("解析倍率 负值→-1", -1, ClickLogic.parseSpeed("-1.2"));
         eq("倍率 2×时60ms→30ms", 30, ClickLogic.scaleDuration(60, 200));
         eq("倍率 0.5×时60ms→120ms", 120, ClickLogic.scaleDuration(60, 50));
         eq("倍率 1.5×时60ms→40ms", 40, ClickLogic.scaleDuration(60, 150));
+        eq("倍率 1.12×时60ms→54ms", 54, ClickLogic.scaleDuration(60, 112));
         eq("倍率 5×时1ms最少1ms", 1, ClickLogic.scaleDuration(1, 500));
         eq("倍率 2×间隔900→450", 450L, ClickLogic.scaleGap(900, 200));
         eq("倍率 0.5×间隔900→1800", 1800L, ClickLogic.scaleGap(900, 50));
+        eq("倍率 1.12×间隔1000→893", 893L, ClickLogic.scaleGap(1000, 112));
         eq("倍率 5×间隔1→0", 0L, ClickLogic.scaleGap(1, 500));
         eq("倍率 间隔0仍为0", 0L, ClickLogic.scaleGap(0, 200));
-        eq("倍率 非法入参按1×", 60, ClickLogic.scaleDuration(60, 7));
+        eq("倍率 过小入参按0.5×", 120, ClickLogic.scaleDuration(60, 7));
         eq("倍率 慢放不缩到0", 1, ClickLogic.scaleDuration(1, 100));
 
         // ---- 长按判定 + 复现时长：长按不能被倍率压短 ----
@@ -623,6 +642,27 @@ public class SelfTest {
         eq("长按 空路径不算", false, ClickLogic.isLongPress(900, new int[0], new int[0]));
         eq("长按 手势对象800ms", true, new RecordedGesture(0L, 800, new int[]{50}, new int[]{60}).isLongPress());
         eq("长按 手势对象短按不是", false, new RecordedGesture(0L, 120, new int[]{50}, new int[]{60}).isLongPress());
+
+        // ---- 长按边界：系统阈值与实测取大者；录制判定边界；复现绝对不低于下限 ----
+        eq("长按边界 系统400实测0→400", 400, ClickLogic.longPressThreshold(400, 0));
+        eq("长按边界 系统400实测430→430", 430, ClickLogic.longPressThreshold(400, 430));
+        eq("长按边界 系统400实测380→400", 400, ClickLogic.longPressThreshold(400, 380));
+        eq("长按边界 系统0实测0→400兜底", 400, ClickLogic.longPressThreshold(0, 0));
+        eq("长按边界 系统500实测0→500", 500, ClickLogic.longPressThreshold(500, 0));
+        eq("录制判定边界 400→400", 400, ClickLogic.longPressDetectMin(400));
+        eq("录制判定边界 500→500", 500, ClickLogic.longPressDetectMin(500));
+        eq("录制判定边界 600封顶500", 500, ClickLogic.longPressDetectMin(600));
+        eq("录制判定边界 0→400兜底", 400, ClickLogic.longPressDetectMin(0));
+        eq("长按边界判定 阈值400按430ms算长按", true, ClickLogic.isLongPress(430, new int[]{100}, new int[]{200}, 16, 400));
+        eq("长按边界判定 旧固定500下430ms不算", false, ClickLogic.isLongPress(430, new int[]{100}, new int[]{200}, 16, 500));
+        eq("长按边界判定 阈值400按399ms不算", false, ClickLogic.isLongPress(399, new int[]{100}, new int[]{200}, 16, 400));
+        eq("长按边界判定 阈值400按430ms带抖动算长按", true, ClickLogic.isLongPress(430, new int[]{100, 108}, new int[]{200, 205}, 16, 400));
+        eq("长按边界 430ms长按@2×不低于下限500", 500, ClickLogic.replayDuration(430, true, true, 200, 400));
+        eq("长按边界 实测430→下限530", 530, ClickLogic.longPressSafeMin(430));
+        eq("长按边界 实测430下580ms@1.12×按比例518→下限530", 530, ClickLogic.replayDuration(580, true, true, 112, 430));
+        eq("长按边界 实测430下1200ms@1.12×按比例1071>530仍同比例", 1071, ClickLogic.replayDuration(1200, true, true, 112, 430));
+        eq("长按边界 手势对象按边界判定430ms算长按", true, new RecordedGesture(0L, 430, new int[]{50}, new int[]{60}).isLongPress(16, 400));
+        eq("长按边界 手势对象按边界判定430ms标签为长按", "长按 0.4s", new RecordedGesture(0L, 430, new int[]{50}, new int[]{60}).kindLabel(16, 400));
 
         // 长按：按倍率同比例缩放，但有「安全下限」= 系统长按阈值 + 100 ms 余量。
         // 800 ms 的长按在 2× 下按比例正好 400 ms = 系统阈值：临界抖动 → 第一轮碰巧成、下一轮直接变点击开图。
