@@ -343,6 +343,81 @@ public final class ClickLogic {
     }
 
     /**
+     * 抖动余量的上限（ms）：设置页多次实测里「最慢 - 最快」的差就是目标/系统长按反应的抖动幅度，
+     * 叠进安全下限的余量里；差再大也只加这么多（防止一次异常卡顿把下限撑到离谱）。
+     */
+    public static final int LONG_PRESS_JITTER_MAX_MS = 300;
+
+    /**
+     * 长按反应的抖动幅度（ms）= 实测最慢 - 实测最快（截到 LONG_PRESS_JITTER_MAX_MS）。
+     * 第三方应用的长按判定是它主线程上的延时回调，每次真正触发的时间会随当时负载抖（这次 420、下次 620）：
+     * 只拿一个固定数字贴边跑，总有几轮会被抖出去变成点击。把抖动幅度算进余量里，下限就压过最慢那次。
+     */
+    public static int longPressJitter(int minMs, int maxMs) {
+        if (minMs <= 0 || maxMs <= 0 || maxMs <= minMs) {
+            return 0;
+        }
+        return Math.min(maxMs - minMs, LONG_PRESS_JITTER_MAX_MS);
+    }
+
+    /**
+     * 算安全下限用的「有效边界」= 长按边界 + 抖动余量（见 {@link #longPressJitter}）。
+     * 把它（而不是裸边界）传给 {@link #longPressSafeMin(int)} / {@link #replayDuration}，
+     * 安全下限就 = max(边界 + 100 + 抖动, 500)，把第三方应用的抖动也盖住。
+     */
+    public static int longPressFloorBase(int thresholdMs, int jitterMs) {
+        int th = thresholdMs > 0 ? thresholdMs : LONG_PRESS_TIMEOUT_FALLBACK_MS;
+        return th + Math.max(0, jitterMs);
+    }
+
+    // ---------------------------------------------------------------- 长按「按住直到界面响应」
+
+    /**
+     * 长按「按住直到目标应用响应才松手」的额外等待上限（ms）：按满原本该按的时长后，
+     * 如果还没看到目标应用任何界面事件（弹出菜单 / 内容变化 / 新窗口），继续按住最多这么久；
+     * 一看到响应就立刻松手。第三方应用这次 420ms、下次 600ms 才认出来，都能等它认出来再松。
+     */
+    public static final long LONG_PRESS_REACT_WAIT_MS = 800L;
+    /** 按住等响应时每一段续笔（continueStroke）的时长（ms）：每段结束看一眼有没有响应。 */
+    public static final long LONG_PRESS_HOLD_SLICE_MS = 80L;
+
+    /** 「按住等响应」的按住上限 = 原本该按的时长 + LONG_PRESS_REACT_WAIT_MS。 */
+    public static long longPressHoldMax(long minHoldMs) {
+        return Math.max(1L, minHoldMs) + LONG_PRESS_REACT_WAIT_MS;
+    }
+
+    /**
+     * 每一段按住（续笔）结束时判断：还应该继续按着，还是可以松手了。
+     * ① 还没到原本该按的时长 minHoldMs → 继续按（绝不比固定时长方案松得早）；
+     * ② 到了之后：已经看到目标应用界面响应 reacted → 松手；
+     * ③ 还没看到响应 → 继续按着等，直到 holdMaxMs；到 holdMaxMs → 松手。
+     */
+    public static boolean holdShouldContinue(long elapsedMs, long minHoldMs, long holdMaxMs, boolean reacted) {
+        if (elapsedMs < minHoldMs) {
+            return true;
+        }
+        if (reacted) {
+            return false;
+        }
+        return elapsedMs < holdMaxMs;
+    }
+
+    /**
+     * 下一段续笔的时长（ms）：返回 0 表示该松手了（调用方发 1ms 的收尾笔抬起）；
+     * 否则再按一段：没到最低时长 / 没响应 → 再按 LONG_PRESS_HOLD_SLICE_MS，最后一段按剩余到 holdMaxMs 截断。
+     */
+    public static long holdNextSliceMs(long elapsedMs, long minHoldMs, long holdMaxMs, boolean reacted) {
+        if (!holdShouldContinue(elapsedMs, minHoldMs, holdMaxMs, reacted)) {
+            return 0L;
+        }
+        if (elapsedMs < minHoldMs) {
+            return LONG_PRESS_HOLD_SLICE_MS;
+        }
+        long remain = holdMaxMs - elapsedMs;
+        return Math.max(1L, Math.min(remain, LONG_PRESS_HOLD_SLICE_MS));
+    }
+
+    /**
      * 复现时这一条手势实际按住多久（ms）。整条时间轴按倍率同比例缩放（1× 与录制 1:1；2× 一半；0.5× 两倍），
      * 唯一例外是<b>长按有物理安全下限</b>：按比例算出来的时长若低于 {@link #longPressSafeMin}（系统长按阈值 + 余量），
      * 就按安全下限注入 —— 低于它就触发不了长按，会被目标应用当点击。安全下限之上仍严格同比例。

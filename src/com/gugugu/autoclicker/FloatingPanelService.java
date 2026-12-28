@@ -155,7 +155,7 @@ public class FloatingPanelService extends Service {
         RecordedGesture g = replayScript.gestureAt(idx);
         boolean longPress = g.isLongPress(touchSlop, lpDetectMinMs());
         return ClickLogic.replayStepLabel(g.durationMs, longPress, g.isTap(), replaySpeed,
-                lpThresholdMs());
+                lpFloorBaseMs());
     }
 
     /** 由主界面或通知栏触发：关闭整个悬浮窗服务（球、准星、面板一起消失）。 */
@@ -294,6 +294,10 @@ public class FloatingPanelService extends Service {
     private int replayLoop;
     /** 本轮复现正在用的倍率：每轮开始时重读配置（复现中改倍率下一轮生效）。 */
     private int replaySpeed = ClickLogic.SPEED_DEFAULT;
+    /** 当前注入的这一步是不是长按（用于完成后写「长按响应」日志）。 */
+    private boolean replayStepWasLongPress;
+    /** 当前长按步骤计划按住多久（ms，未含等响应的延长）。 */
+    private int replayStepPlannedMs;
     private RecordedScript replayScript;
     private TextView btnRateToggle;
     private View rateBox;
@@ -2257,16 +2261,22 @@ public class FloatingPanelService extends Service {
         updateRecordLabels();
         applyToggleStyle();
         int lpTh = lpThresholdMs();
+        int lpJitter = lpJitterMs();
         int lpMeasured = AppConfig.getLongPressMeasuredMs(this);
+        int lpMeasuredMin = AppConfig.getLongPressMeasuredMinMs(this);
         String lpWarn = longPressFlooredAt(replaySpeed)
-                ? " · 长按按安全下限 " + ClickLogic.longPressSafeMin(lpTh)
+                ? " · 长按按安全下限 " + ClickLogic.longPressSafeMin(lpFloorBaseMs())
                 + " ms（长按边界 " + lpTh + " ms，最低保底 "
                 + ClickLogic.LONG_PRESS_MIN_SAFE_MS + " ms）" : "";
+        String measuredText = lpMeasured <= 0 ? ""
+                : (lpMeasuredMin == lpMeasured ? " / 实测 " + lpMeasured
+                : " / 实测 " + lpMeasuredMin + "~" + lpMeasured + "（抖动 " + lpJitter + "）");
         EventLog.add("复现开始", replayScript.summary() + " · 重复 " + ClickLogic.formatRepeat(repeat)
                 + " · 倍率 " + ClickLogic.formatSpeed(replaySpeed)
                 + " · 长按边界 " + lpTh + " ms（系统 " + ViewConfiguration.getLongPressTimeout()
-                + (lpMeasured > 0 ? " / 实测 " + lpMeasured : "") + "）· 长按下限 "
-                + ClickLogic.longPressSafeMin(lpTh) + " ms" + lpWarn);
+                + measuredText + "）· 长按下限 "
+                + ClickLogic.longPressSafeMin(lpFloorBaseMs()) + " ms · 等响应 " + ClickLogic.LONG_PRESS_REACT_WAIT_MS
+                + " ms" + lpWarn);
         toast("开始复现：" + replayScript.summary() + " · " + ClickLogic.formatRepeat(repeat)
                 + " · " + ClickLogic.formatSpeed(replaySpeed) + lpWarn);
         // 不立刻注射第一步：等浮层退场、焦点回落，否则第一步（尤其只录了一步长按时）会被自己刚摘掉的触摸板吞掉
@@ -2312,17 +2322,29 @@ public class FloatingPanelService extends Service {
             xs = replayScript.mappedXs(g, screenW);
             ys = replayScript.mappedYs(g, screenH);
         }
-        // 整条时间轴按倍率同比例缩放；唯一例外是长按有「安全下限」= 系统长按阈值 + 100 ms 余量
+        // 整条时间轴按倍率同比例缩放；唯一例外是长按有「安全下限」= 长按边界 + 100 ms 余量 + 抖动幅度
         // （按比例缩到阈值附近/以下时，目标应用会把长按当点击：图片被点开、二级菜单不出来）
-        final int lpTh = lpThresholdMs();
+        final int lpTh = lpFloorBaseMs();
         final int playDurationMs = ClickLogic.replayDuration(
                 g.durationMs, longPress, g.isTap(), replaySpeed, lpTh);
-        boolean ok = svc.gesturePath(xs, ys, playDurationMs, new Runnable() {
+        replayStepWasLongPress = longPress;
+        replayStepPlannedMs = playDurationMs;
+        final Runnable stepDone = new Runnable() {
             @Override
             public void run() {
                 onReplayGestureDone(token);
             }
-        });
+        };
+        boolean ok;
+        if (longPress && ClickAccessibilityService.supportsAdaptiveHold()) {
+            // 长按自适应：按满 playDurationMs 后，目标应用界面还没任何反应（长按没被认出来）就继续按着等，
+            // 一有窗口/内容变化立刻松手，最多多等 LONG_PRESS_REACT_WAIT_MS —— 吃掉第三方应用每次的判定偏差
+            ok = svc.holdAt(xs[0], ys[0], playDurationMs,
+                    ClickLogic.longPressHoldMax(playDurationMs),
+                    ClickAccessibilityService.uiEventSeq(), stepDone);
+        } else {
+            ok = svc.gesturePath(xs, ys, playDurationMs, stepDone);
+        }
         if (!ok) {
             awaitingReplay = false;
             if (replayDispatchRetries < 3) {
@@ -2339,7 +2361,8 @@ public class FloatingPanelService extends Service {
         }
         replayDispatchRetries = 0;
         handler.removeCallbacks(replayWatchdogTask);
-        handler.postDelayed(replayWatchdogTask, playDurationMs + GESTURE_TIMEOUT_EXTRA_MS);
+        handler.postDelayed(replayWatchdogTask, playDurationMs
+                + (longPress ? ClickLogic.LONG_PRESS_REACT_WAIT_MS : 0L) + GESTURE_TIMEOUT_EXTRA_MS);
         if (replayCursor != null) {
             // 屏幕指示：这一步落在哪、是什么操作（点击涟漪 / 长按进度环 / 滑动轨迹），按住时长按实际注入的算
             int kind = longPress ? ReplayCursorView.KIND_LONG_PRESS
@@ -2364,6 +2387,15 @@ public class FloatingPanelService extends Service {
         }
         awaitingReplay = false;
         handler.removeCallbacks(replayWatchdogTask);
+        if (replayStepWasLongPress) {
+            ClickAccessibilityService acc = ClickAccessibilityService.getInstance();
+            if (acc != null && acc.lastHoldAdaptive()) {
+                int stepNo = replayIndex + 1;
+                EventLog.add("长按响应", "第 " + (replayLoop + 1) + " 轮 · 第 " + stepNo + " 步 · 计划按 "
+                        + replayStepPlannedMs + " ms · 实际按 " + acc.lastHoldElapsedMs() + " ms · "
+                        + (acc.lastHoldReacted() ? "已等到界面响应才松手" : "按到上限仍未等到界面响应（可能没生效）"));
+            }
+        }
         int n = replayScript.count();
         replayIndex++;
         if (replayIndex < n) {
@@ -2395,6 +2427,17 @@ public class FloatingPanelService extends Service {
                 AppConfig.getLongPressMeasuredMs(this));
     }
 
+    /** 实测长按反应的抖动幅度（ms）= 最慢一次 - 最快一次，截到上限。 */
+    private int lpJitterMs() {
+        return ClickLogic.longPressJitter(AppConfig.getLongPressMeasuredMinMs(this),
+                AppConfig.getLongPressMeasuredMs(this));
+    }
+
+    /** 算安全下限用的「有效边界」= 长按边界 + 抖动余量（见 ClickLogic.longPressFloorBase）。 */
+    private int lpFloorBaseMs() {
+        return ClickLogic.longPressFloorBase(lpThresholdMs(), lpJitterMs());
+    }
+
     /** 录制/判定「按住多久算长按」的边界（ms），与 lpThresholdMs 配套。 */
     private int lpDetectMinMs() {
         return ClickLogic.longPressDetectMin(lpThresholdMs());
@@ -2405,7 +2448,7 @@ public class FloatingPanelService extends Service {
         if (replayScript == null) {
             return false;
         }
-        int th = lpThresholdMs();
+        int th = lpFloorBaseMs();
         int detect = lpDetectMinMs();
         for (int i = 0; i < replayScript.count(); i++) {
             RecordedGesture g = replayScript.gestureAt(i);
@@ -2468,6 +2511,10 @@ public class FloatingPanelService extends Service {
         replayWaitToken = -1;
         handler.removeCallbacks(replayTask);
         handler.removeCallbacks(replayWatchdogTask);
+        ClickAccessibilityService acc = ClickAccessibilityService.getInstance();
+        if (acc != null) {
+            acc.cancelAdaptiveHold();
+        }
         removeReplayCursor();
         if (crosshair != null) {
             crosshair.setRunning(false);

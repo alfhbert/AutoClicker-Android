@@ -24,6 +24,7 @@ public final class AppConfig {
     private static final String K_RUN_MODE = "run_mode";
     private static final String K_RATE_COLLAPSED = "rate_collapsed";
     private static final String K_LP_MEASURED = "lp_measured_ms";
+    private static final String K_LP_MEASURED_MIN = "lp_measured_min_ms";
 
     /** 模式：连点（悬浮准星连点） */
     public static final int MODE_CLICK = 0;
@@ -192,13 +193,35 @@ public final class AppConfig {
         sp(c).edit().putInt(K_RECORD_SPEED, ClickLogic.clampSpeed(v)).apply();
     }
 
-    /** 设置页「长按边界测算」实测出来的长按反应耗时（ms）；没测过是 0。 */
+    /** 设置页「长按边界测算」实测出来的长按反应耗时：多次里最慢的一次（ms）；没测过是 0。 */
     public static int getLongPressMeasuredMs(Context c) {
         return Math.max(0, sp(c).getInt(K_LP_MEASURED, 0));
     }
 
+    /** 同上，多次里最快的一次（ms）；没测过/旧版本只存了一个数时返回与最慢相同（抖动=0）。 */
+    public static int getLongPressMeasuredMinMs(Context c) {
+        int max = getLongPressMeasuredMs(c);
+        if (max <= 0) {
+            return 0;
+        }
+        int v = sp(c).getInt(K_LP_MEASURED_MIN, 0);
+        if (v <= 0) {
+            return max;
+        }
+        return Math.min(v, max);
+    }
+
+    /** 一次写入实测区间：最快 minMs ~ 最慢 maxMs（最慢当长按边界，二者之差当抖动）。 */
+    public static void setLongPressMeasuredRange(Context c, int minMs, int maxMs) {
+        int hi = Math.max(0, maxMs);
+        int lo = Math.max(0, Math.min(minMs, hi));
+        sp(c).edit().putInt(K_LP_MEASURED, hi).putInt(K_LP_MEASURED_MIN, lo).apply();
+    }
+
+    /** 单值写入（既是最好也是最慢，抖动 0）；保留给旧调用。 */
     public static void setLongPressMeasuredMs(Context c, int v) {
-        sp(c).edit().putInt(K_LP_MEASURED, Math.max(0, v)).apply();
+        int hi = Math.max(0, v);
+        sp(c).edit().putInt(K_LP_MEASURED, hi).putInt(K_LP_MEASURED_MIN, hi).apply();
     }
 
     /** 当前模式：MODE_CLICK（连点模式）或 MODE_RECORD（录制模式），默认连点模式。 */

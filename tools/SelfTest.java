@@ -664,6 +664,36 @@ public class SelfTest {
         eq("长按边界 手势对象按边界判定430ms算长按", true, new RecordedGesture(0L, 430, new int[]{50}, new int[]{60}).isLongPress(16, 400));
         eq("长按边界 手势对象按边界判定430ms标签为长按", "长按 0.4s", new RecordedGesture(0L, 430, new int[]{50}, new int[]{60}).kindLabel(16, 400));
 
+        // ---- 长按抗抖动：实测取最慢 + 抖动余量进下限；按住直到界面响应才松手 ----
+        eq("抖动 400~430→30", 30, ClickLogic.longPressJitter(400, 430));
+        eq("抖动 430~430→0", 0, ClickLogic.longPressJitter(430, 430));
+        eq("抖动 未测0~0→0", 0, ClickLogic.longPressJitter(0, 0));
+        eq("抖动 只有最慢值无最快→0", 0, ClickLogic.longPressJitter(0, 430));
+        eq("抖动 400~560→160", 160, ClickLogic.longPressJitter(400, 560));
+        eq("抖动 封顶300", 300, ClickLogic.longPressJitter(300, 700));
+        eq("有效边界 400+30→430", 430, ClickLogic.longPressFloorBase(400, 30));
+        eq("有效边界 0+30→430兜底", 430, ClickLogic.longPressFloorBase(0, 30));
+        eq("有效边界 负抖动忽略→400", 400, ClickLogic.longPressFloorBase(400, -20));
+        eq("抖动进下限 边界430抖动30→560", 560, ClickLogic.longPressSafeMin(ClickLogic.longPressFloorBase(430, 30)));
+        eq("抖动进下限 边界300抖动100→保底500", 500, ClickLogic.longPressSafeMin(ClickLogic.longPressFloorBase(300, 100)));
+        eq("抖动进复现 800ms长按@2× 边界400抖动60→560", 560, ClickLogic.replayDuration(800, true, true, 200, ClickLogic.longPressFloorBase(400, 60)));
+        eq("抖动进复现 1200ms长按@1.12× 边界400抖动60→1071仍同比例", 1071, ClickLogic.replayDuration(1200, true, true, 112, ClickLogic.longPressFloorBase(400, 60)));
+        eq("抖动进复现 单击60ms@2×仍严格30(抖不动点击)", 30, ClickLogic.replayDuration(60, false, true, 200, ClickLogic.longPressFloorBase(400, 60)));
+        eq("等响应 上限=最短+800", 1300L, ClickLogic.longPressHoldMax(500));
+        eq("等响应 400→1200", 1200L, ClickLogic.longPressHoldMax(400));
+        eq("等响应 没到最低时长→继续按(哪怕已响应)", true, ClickLogic.holdShouldContinue(499, 500, 1300, true));
+        eq("等响应 到最低时长已响应→松手", false, ClickLogic.holdShouldContinue(500, 500, 1300, true));
+        eq("等响应 到最低时长没响应→继续按", true, ClickLogic.holdShouldContinue(500, 500, 1300, false));
+        eq("等响应 中途600没响应→继续按", true, ClickLogic.holdShouldContinue(600, 500, 1300, false));
+        eq("等响应 中途600已响应→松手", false, ClickLogic.holdShouldContinue(600, 500, 1300, true));
+        eq("等响应 到上限没响应→松手", false, ClickLogic.holdShouldContinue(1300, 500, 1300, false));
+        eq("等响应 超过上限→松手", false, ClickLogic.holdShouldContinue(1350, 500, 1300, false));
+        eq("等响应 切片 低于最低→80", 80L, ClickLogic.holdNextSliceMs(480, 500, 1300, false));
+        eq("等响应 切片 最低后没响应→80", 80L, ClickLogic.holdNextSliceMs(520, 500, 1300, false));
+        eq("等响应 切片 已响应→0(发收尾笔)", 0L, ClickLogic.holdNextSliceMs(520, 500, 1300, true));
+        eq("等响应 切片 最后一片按剩余截断→60", 60L, ClickLogic.holdNextSliceMs(1240, 500, 1300, false));
+        eq("等响应 切片 到上限→0", 0L, ClickLogic.holdNextSliceMs(1300, 500, 1300, false));
+
         // 长按：按倍率同比例缩放，但有「安全下限」= 系统长按阈值 + 100 ms 余量。
         // 800 ms 的长按在 2× 下按比例正好 400 ms = 系统阈值：临界抖动 → 第一轮碰巧成、下一轮直接变点击开图。
         eq("复现时长 长按800ms@1× 1:1", 800, ClickLogic.replayDuration(800, true, true, 100, 400));

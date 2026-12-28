@@ -105,20 +105,30 @@ public class SettingsActivity extends Activity {
         }
     }
 
-    /** 「长按边界」摘要：系统阈值 + 实测 → 长按边界 → 复现长按下限。 */
+    /** 「长按边界」摘要：系统阈值 + 实测（最快~最慢，抖动） → 长按边界 → 复现长按下限。 */
     private String probeText() {
         int sys = ViewConfiguration.getLongPressTimeout();
-        int measured = AppConfig.getLongPressMeasuredMs(this);
-        int th = ClickLogic.longPressThreshold(sys, measured);
-        int floor = ClickLogic.longPressSafeMin(th);
-        return "系统阈值 " + sys + " ms"
-                + (measured > 0 ? " · 实测 " + measured + " ms" : " · 实测未测")
+        int max = AppConfig.getLongPressMeasuredMs(this);
+        int min = AppConfig.getLongPressMeasuredMinMs(this);
+        int jit = ClickLogic.longPressJitter(min, max);
+        int th = ClickLogic.longPressThreshold(sys, max);
+        int floor = ClickLogic.longPressSafeMin(ClickLogic.longPressFloorBase(th, jit));
+        String measuredText;
+        if (max <= 0) {
+            measuredText = " · 实测未测";
+        } else if (min == max) {
+            measuredText = " · 实测 " + max + " ms" + (jit > 0 ? "（抖动 " + jit + "）" : "");
+        } else {
+            measuredText = " · 实测 " + min + "~" + max + " ms（抖动 " + jit + "）";
+        }
+        return "系统阈值 " + sys + " ms" + measuredText
                 + " → 长按边界 " + th + " ms · 复现长按下限 " + floor + " ms";
     }
 
     /**
      * 长按边界测算：按住探针不放，系统判定为「长按」那一刻的耗时就是实测的长按反应。
-     * 实测值（多次取最快）会和系统阈值取大者作为长按边界；复现时长按按住时长永不低于「边界 + 100 ms，且 ≥ 500 ms」。
+     * 多测几次：最慢的一次（上界）和系统阈值取大者作为长按边界，最快~最慢之差作为抖动幅度叠进安全下限的余量；
+     * 复现时长按按住时长永不低于「边界 + 100 ms + 抖动，且 ≥ 500 ms」。
      */
     private void showLongPressProbeDialog() {
         final int sys = ViewConfiguration.getLongPressTimeout();
@@ -133,7 +143,7 @@ public class SettingsActivity extends Activity {
         info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         info.setTextColor(0xFF93A1AE);
         info.setLineSpacing(0f, 1.15f);
-        info.setText("系统长按阈值 " + sys + " ms。\n按住下面的区域不动，系统判定「长按」的那一刻会显示实测耗时（多次取最快的一次作为实测值）。\n复现时长按按住时长永不低于：长按边界 + 100 ms，且不低于 500 ms。");
+        info.setText("系统长按阈值 " + sys + " ms。\n按住下面的区域不动，系统判定「长按」的那一刻会显示本次耗时；多测几次：最慢的一次当「长按边界」（第三方应用的反应只会比它更慢），最快~最慢之差当「抖动」叠进余量。\n复现时长按按住时长永不低于：长按边界 + 100 ms + 抖动，且不低于 500 ms；按住期间目标应用还没响应的话，还会继续按着最多 0.8 秒等它响应，一响应立刻松手。");
         box.addView(info);
 
         final TextView result = new TextView(this);
@@ -177,14 +187,19 @@ public class SettingsActivity extends Activity {
             fired[0] = true;
             long got = Math.max(1L, SystemClock.uptimeMillis() - downAt[0]);
             probe.setText("按住这里测长按");
-            int old = AppConfig.getLongPressMeasuredMs(this);
-            int best = old > 0 ? (int) Math.min(old, got) : (int) got;
-            AppConfig.setLongPressMeasuredMs(this, best);
-            int th = ClickLogic.longPressThreshold(sys, best);
-            int floor = ClickLogic.longPressSafeMin(th);
-            result.setText("实测 " + got + " ms → 长按边界 " + th + " ms → 复现长按下限 " + floor + " ms");
-            EventLog.add("长按边界", "实测 " + got + " ms · 系统阈值 " + sys + " ms → 长按边界 "
-                    + th + " ms · 复现长按下限 " + floor + " ms");
+            int gotI = (int) Math.max(1L, got);
+            int oldMax = AppConfig.getLongPressMeasuredMs(this);
+            int oldMin = AppConfig.getLongPressMeasuredMinMs(this);
+            int newMax = oldMax > 0 ? Math.max(oldMax, gotI) : gotI;
+            int newMin = oldMin > 0 ? Math.min(oldMin, gotI) : gotI;
+            AppConfig.setLongPressMeasuredRange(this, newMin, newMax);
+            int jit = ClickLogic.longPressJitter(newMin, newMax);
+            int th = ClickLogic.longPressThreshold(sys, newMax);
+            int floor = ClickLogic.longPressSafeMin(ClickLogic.longPressFloorBase(th, jit));
+            result.setText("本次 " + gotI + " ms · 实测 " + newMin + "~" + newMax + " ms（抖动 " + jit
+                    + "）→ 长按边界 " + th + " ms → 复现长按下限 " + floor + " ms");
+            EventLog.add("长按边界", "本次 " + gotI + " ms · 实测 " + newMin + "~" + newMax + " ms（抖动 " + jit
+                    + "）· 系统阈值 " + sys + " ms → 长按边界 " + th + " ms · 复现长按下限 " + floor + " ms");
             refreshState();
             return true;
         });
@@ -314,7 +329,7 @@ public class SettingsActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Throwable t) {
-            return "4.1.0";
+            return "4.2.0";
         }
     }
 }
