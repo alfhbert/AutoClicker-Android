@@ -680,6 +680,16 @@ public class SelfTest {
         eq("长按下限 阈值500→600", 600, ClickLogic.longPressSafeMin(500));
         eq("长按下限 阈值未知按400估→500", 500, ClickLogic.longPressSafeMin(0));
         eq("长按下限 阈值负数按400估→500", 500, ClickLogic.longPressSafeMin(-1));
+        // v4.0.3：系统把长按阈值报成 300ms 的机型，下限不再被拉到 400ms（那正是目标应用判定边缘，一轮成一轮败），
+        // 固定按 500ms 保底；阈值+余量高于 500 时仍取阈值+余量。
+        eq("长按下限 阈值300仍保底500", 500, ClickLogic.longPressSafeMin(300));
+        eq("长按下限 阈值350仍保底500", 500, ClickLogic.longPressSafeMin(350));
+        eq("长按下限 阈值450→550(阈值余量高于保底)", 550, ClickLogic.longPressSafeMin(450));
+        eq("复现时长 阈值300设备 长按800ms@2×→保底500", 500, ClickLogic.replayDuration(800, true, true, 200, 300));
+        eq("复现标签 阈值300设备 长按800ms@2×→0.5s(下限)", "长按 0.5s(下限)", ClickLogic.replayStepLabel(800, true, true, 200, 300));
+        eq("长按撞下限 阈值300 800@2×→是", true, ClickLogic.longPressFloored(800, 200, 300));
+        eq("长按保底说明 阈值300被保底抬高→含最低时长0.5s", true, ClickLogic.longPressFloorNote(800, 200, 300).contains("最低时长 0.5s"));
+        eq("长按保底说明 阈值300文案仍含会变点击", true, ClickLogic.longPressFloorNote(800, 200, 300).contains("会变点击"));
         eq("长按撞下限 800@2×阈值400→是", true, ClickLogic.longPressFloored(800, 200, 400));
         eq("长按撞下限 1200@2×阈值400→否(600≥500)", false, ClickLogic.longPressFloored(1200, 200, 400));
         eq("长按撞下限 正好等于下限不算撞 1000@2×=500", false, ClickLogic.longPressFloored(1000, 200, 400));
@@ -687,7 +697,7 @@ public class SelfTest {
         eq("长按保底说明 未撞→空", "", ClickLogic.longPressFloorNote(1200, 200, 400));
         eq("长按保底说明 撞了→有说明", true, ClickLogic.longPressFloorNote(800, 200, 400).startsWith("长按按安全下限 0.5s"));
         eq("长按保底说明 含按比例原值0.4s", true, ClickLogic.longPressFloorNote(800, 200, 400).contains("按比例 0.4s"));
-        eq("长按保底说明 含系统阈值", true, ClickLogic.longPressFloorNote(800, 200, 400).contains("0.4s 附近"));
+        eq("长按保底说明 含系统阈值", true, ClickLogic.longPressFloorNote(800, 200, 400).contains("系统长按阈值 0.4s"));
         eq("长按保底说明 文案提到会变点击", true, ClickLogic.longPressFloorNote(800, 200, 400).contains("会变点击"));
 
         // ---- 复现指示圆点的文字 / 路径几何 ----

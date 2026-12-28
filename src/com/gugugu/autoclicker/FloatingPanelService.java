@@ -2167,12 +2167,14 @@ public class FloatingPanelService extends Service {
         updateBallForState();
         updateRecordLabels();
         applyToggleStyle();
+        int lpTh = ViewConfiguration.getLongPressTimeout();
         String lpWarn = longPressFlooredAt(replaySpeed)
-                ? " · 长按按安全下限 " + ClickLogic.longPressSafeMin(ViewConfiguration.getLongPressTimeout())
-                + " ms（系统长按阈值 " + ViewConfiguration.getLongPressTimeout() + " ms + 余量 "
-                + ClickLogic.LONG_PRESS_SAFE_MARGIN_MS + " ms，低于它必变点击）" : "";
+                ? " · 长按按安全下限 " + ClickLogic.longPressSafeMin(lpTh)
+                + " ms（系统长按阈值 " + lpTh + " ms，长按最低保底 "
+                + ClickLogic.LONG_PRESS_MIN_SAFE_MS + " ms）" : "";
         EventLog.add("复现开始", replayScript.summary() + " · 重复 " + ClickLogic.formatRepeat(repeat)
-                + " · 倍率 " + ClickLogic.formatSpeed(replaySpeed) + lpWarn);
+                + " · 倍率 " + ClickLogic.formatSpeed(replaySpeed)
+                + " · 系统长按阈值 " + lpTh + " ms" + lpWarn);
         toast("开始复现：" + replayScript.summary() + " · " + ClickLogic.formatRepeat(repeat)
                 + " · " + ClickLogic.formatSpeed(replaySpeed) + lpWarn);
         // 不立刻注射第一步：等浮层退场、焦点回落，否则第一步（尤其只录了一步长按时）会被自己刚摘掉的触摸板吞掉

@@ -228,6 +228,14 @@ public final class ClickLogic {
      * 正好等于阈值是临界值（DOWN→UP 与长按计时器赛跑），会时灵时不灵（一轮成功、下一轮变点击），所以必须留余量。
      */
     public static final int LONG_PRESS_SAFE_MARGIN_MS = 100;
+    /**
+     * 长按复现的绝对最低按住时长（ms）：不管系统报的长按阈值多小，按住时长都不低于它。
+     * 有些机型/系统设置会把 ViewConfiguration.getLongPressTimeout() 报成 300 ms 甚至更小，
+     * 但目标应用自己的长按判定可能仍是 400~500 ms（自定义阈值）：只按「阈值+余量」算出来的 0.4s
+     * 会正好卡在目标应用长按判定的边缘——一轮碰巧触发、下一轮就变点击（图片被点开、二级菜单出不来）。
+     * 500 ms 是实测在这类机型上「操作都能成」的稳定值，所以作为固定保底。
+     */
+    public static final int LONG_PRESS_MIN_SAFE_MS = 500;
     /** 长按判定允许的最大偏移（px）：按住时的轻微抖动不算移动。 */
     public static final int LONG_PRESS_SLOP_PX = 16;
 
@@ -263,12 +271,14 @@ public final class ClickLogic {
     }
 
     /**
-     * 长按复现的安全下限（ms）：系统长按阈值（thresholdMs，<=0 时按 LONG_PRESS_TIMEOUT_FALLBACK_MS 估）+ 安全余量。
-     * 按住时长低于它就必然被目标应用当成普通点击（图片被点开、菜单出不来），正好等于阈值也是临界值会时灵时不灵。
+     * 长按复现的安全下限（ms）：max(系统长按阈值 thresholdMs + 安全余量, 绝对最低时长 {@link #LONG_PRESS_MIN_SAFE_MS})。
+     * 阈值取不到（<=0）时按 LONG_PRESS_TIMEOUT_FALLBACK_MS 估。
+     * 光看系统阈值不够：有的系统把阈值报成 300 ms，而目标应用自己的长按判定仍是 400~500 ms，
+     * 只算「阈值+余量」会落在目标应用的判定边缘（一轮成、下一轮败）。所以再加一个固定 500 ms 保底。
      */
     public static int longPressSafeMin(int thresholdMs) {
         int th = thresholdMs > 0 ? thresholdMs : LONG_PRESS_TIMEOUT_FALLBACK_MS;
-        return th + LONG_PRESS_SAFE_MARGIN_MS;
+        return Math.max(th + LONG_PRESS_SAFE_MARGIN_MS, LONG_PRESS_MIN_SAFE_MS);
     }
 
     /**
@@ -298,7 +308,8 @@ public final class ClickLogic {
 
     /**
      * 长按被安全下限抬高时给界面/日志的一句说明（没抬高返回空串）：
-     * 「长按按安全下限 0.5s（按比例 0.4s 低于系统阈值 0.4s，会变点击）」。
+     * 阈值驱动时「长按按安全下限 0.6s（按比例 0.4s 低于系统长按阈值 0.5s + 余量，会变点击）」；
+     * 固定保底驱动时「长按按安全下限 0.5s（按比例 0.4s 低于长按稳定触发的最低时长 0.5s，会变点击）」。
      */
     public static String longPressFloorNote(int durationMs, int speedPercent, int longPressThresholdMs) {
         int scaled = scaleDuration(durationMs, speedPercent);
@@ -307,8 +318,14 @@ public final class ClickLogic {
             return "";
         }
         int th = longPressThresholdMs > 0 ? longPressThresholdMs : LONG_PRESS_TIMEOUT_FALLBACK_MS;
-        return String.format(Locale.US, "长按按安全下限 %.1fs（按比例 %.1fs 已到系统长按阈值 %.1fs 附近，会变点击）",
-                floor / 1000.0, scaled / 1000.0, th / 1000.0);
+        if (th + LONG_PRESS_SAFE_MARGIN_MS >= LONG_PRESS_MIN_SAFE_MS) {
+            return String.format(Locale.US,
+                    "长按按安全下限 %.1fs（按比例 %.1fs 低于系统长按阈值 %.1fs + 余量，会变点击）",
+                    floor / 1000.0, scaled / 1000.0, th / 1000.0);
+        }
+        return String.format(Locale.US,
+                "长按按安全下限 %.1fs（按比例 %.1fs 低于长按稳定触发的最低时长 %.1fs，会变点击）",
+                floor / 1000.0, scaled / 1000.0, LONG_PRESS_MIN_SAFE_MS / 1000.0);
     }
 
     /** 录制补发：刚录下的手势原样注入给下面应用时的按住/滑动时长（与手按住/划动的时长 1:1 原样，不缩放）。 */
